@@ -149,27 +149,54 @@ func leasedPort(t *testing.T, res *UpResult, service string, target uint32) int 
 	return 0
 }
 
-// httpDo retries until the app answers 200 (it has no healthcheck, so `up --wait` can return
-// before Spring has started), then returns the body.
-func httpDo(t *testing.T, method, u string) string {
+// request sends one request bounded by timeout, including reading the body.
+func request(method, u string, timeout time.Duration) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, method, u, nil)
+	if err != nil {
+		return "", err
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return "", err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("status %d: %s", resp.StatusCode, body)
+	}
+	return string(body), nil
+}
+
+// waitGet retries GET until the app answers 200 (it has no healthcheck, so `up --wait` can
+// return before Spring has started), then returns the body. Only safe methods are retried.
+func waitGet(t *testing.T, u string) string {
 	t.Helper()
 	deadline := time.Now().Add(3 * time.Minute)
 	for {
-		req, _ := http.NewRequest(method, u, nil)
-		resp, err := http.DefaultClient.Do(req)
+		body, err := request(http.MethodGet, u, 10*time.Second)
 		if err == nil {
-			body, _ := io.ReadAll(resp.Body)
-			resp.Body.Close()
-			if resp.StatusCode == http.StatusOK {
-				return string(body)
-			}
-			err = fmt.Errorf("status %d: %s", resp.StatusCode, body)
+			return body
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("%s %s: %v", method, u, err)
+			t.Fatalf("GET %s: %v", u, err)
 		}
 		time.Sleep(2 * time.Second)
 	}
+}
+
+// once sends a non-idempotent request exactly once; a retry could write twice.
+func once(t *testing.T, method, u string) string {
+	t.Helper()
+	body, err := request(method, u, 30*time.Second)
+	if err != nil {
+		t.Fatalf("%s %s: %v", method, u, err)
+	}
+	return body
 }
 
 // TestIntegrationTwoWorldsAreIsolated is the Day 7 acceptance test: two copies of the Spring
@@ -198,11 +225,13 @@ func TestIntegrationTwoWorldsAreIsolated(t *testing.T) {
 
 	appA := fmt.Sprintf("http://127.0.0.1:%d/notes", leasedPort(t, a, "app", 8080))
 	appB := fmt.Sprintf("http://127.0.0.1:%d/notes", leasedPort(t, b, "app", 8080))
-	httpDo(t, http.MethodPost, appA+"?text="+url.QueryEscape("only-in-a"))
-	if got := httpDo(t, http.MethodGet, appA); !strings.Contains(got, "only-in-a") || !strings.Contains(got, `"writes":"1"`) {
+	waitGet(t, appA) // both apps ready before the single write
+	waitGet(t, appB)
+	once(t, http.MethodPost, appA+"?text="+url.QueryEscape("only-in-a"))
+	if got := once(t, http.MethodGet, appA); !strings.Contains(got, "only-in-a") || !strings.Contains(got, `"writes":"1"`) {
 		t.Errorf("world A lost its own write: %s", got)
 	}
-	if got := httpDo(t, http.MethodGet, appB); strings.Contains(got, "only-in-a") || !strings.Contains(got, `"writes":"null"`) {
+	if got := once(t, http.MethodGet, appB); strings.Contains(got, "only-in-a") || !strings.Contains(got, `"writes":"null"`) {
 		t.Errorf("world A's data (Postgres or Redis) leaked into world B: %s", got)
 	}
 
