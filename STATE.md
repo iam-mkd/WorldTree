@@ -19,19 +19,18 @@
 - Day 4 (`up`; per-world lock; compose-go .env parsing; files resolved once; README; Apache-2.0) — merged (PR #4).
 - Day 5 (`down` + `ps`; cleanup-container safety) — merged (PR #5).
 - Day 6 (`.worldtree/env` + `worldtree env`; collision-free port keys; robust dotenv quoting) — merged (PR #6).
-- Day 7 (integration tests, tag `integration`, real Docker: two spring-notes worlds isolated end to end via the
-  apps' Postgres+Redis, `ps` 3/3, `down` leaves 0 labelled + empty registry; container-owned bind data removed
-  by `down`'s fallback, asserted on Linux non-root; `make integration`; ubuntu CI job) — branch
-  `day-07-integration`. Local Docker Desktop run: both pass in 80 s (fallback not needed on Windows).
+- Day 7 (real-Docker integration tests + ubuntu CI job; Linux fallback proven in CI) — merged (PR #7).
+- Day 8 (reconcile: crash hook after each `up` step, re-run converges with same ports; stolen leased port is
+  re-leased; integration: killed mid-`compose up` re-run is 3/3 ready, stolen app port moves) — branch
+  `day-08-reconcile`. Local: 4 integration tests pass in 224 s, 0 labelled left.
 
 ## Workflow
 - Repo: https://github.com/iam-mkd/WorldTree (public). Initial commits pushed to `main` on 2026-11-26.
 - From now on: every change goes on a branch + PR; never push to `main` directly.
 
 ## Next
-- Day 8: reconcile — re-running `up` after a failure at each step converges; labels on all resources; tests
-  kill `up` at each step and re-run.
-- Known gap: a port grabbed by a non-worldtree process after leasing makes every re-run of `up` fail on it.
+- Day 9: `gc` — registry x Docker labels x filesystem join, dry-run by default, `--yes`; kill -9 and `rm -rf`
+  integration tests; also removes leftovers of killed test runs.
 
 ## Open questions
 - Licence decided: Apache-2.0 (2026-11-27). Still open: may AGPL/GPL compose files be committed as testdata?

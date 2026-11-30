@@ -8,6 +8,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"time"
 
 	"github.com/iam-mkd/WorldTree/internal/compose"
@@ -76,12 +78,47 @@ type Upper struct {
 	Now   func() time.Time
 	// LockTimeout bounds the wait for another `up`/`down` of the same world.
 	LockTimeout time.Duration
+
+	// crashAfter, if set, is called after each step of Up; a non-nil error stops Up there,
+	// as if the process died. Tests use it to prove that a re-run converges from every step.
+	crashAfter func(step string) error
 }
+
+// Steps of Up after which a crash is simulated in tests.
+const (
+	stepRegistered = "registered" // world recorded as creating, ports leased
+	stepFiles      = "files"      // override and env written
+	stepStarted    = "started"    // compose up done, world not yet marked ready
+)
 
 // NewUpper returns an Upper wired to the real registry, allocator and docker CLI.
 func NewUpper(reg *registry.Registry, log io.Writer) *Upper {
 	return &Upper{Reg: reg, Alloc: ports.Default(), Load: compose.LoadConfig, Run: runDocker, Query: queryDocker, Log: log,
 		Now: time.Now, LockTimeout: 15 * time.Minute} // a first `up` can spend minutes building images
+}
+
+func (u *Upper) step(name string) error {
+	if u.crashAfter == nil {
+		return nil
+	}
+	return u.crashAfter(name)
+}
+
+var publishedPort = regexp.MustCompile(`:(\d+)->`)
+
+// ownPorts returns the host ports published by the world's running containers.
+func (u *Upper) ownPorts(ctx context.Context, id string) (map[int]bool, error) {
+	out, err := u.Query(ctx, "ps", "--filter", "label="+compose.LabelWorld+"="+id, "--format", "{{.Ports}}")
+	if err != nil {
+		return nil, fmt.Errorf("listing ports of world %s: %w", id, err)
+	}
+	own := map[int]bool{}
+	for _, m := range publishedPort.FindAllStringSubmatch(string(out), -1) {
+		if p, err := strconv.Atoi(m[1]); err == nil {
+			own[p] = true
+		}
+	}
+	return own, nil
 }
 
 // UpResult describes a world after a successful `up`.
@@ -131,14 +168,36 @@ func (u *Upper) Up(ctx context.Context, absDir string) (*UpResult, error) {
 	for i, r := range a.Plan.Ports {
 		keys[i] = r.Key
 	}
+	own, err := u.ownPorts(ctx, a.ID)
+	if err != nil {
+		return nil, err
+	}
+	free := u.Alloc.Probe // the allocator's own notion of "free", so both always agree
+	if free == nil {
+		free = ports.Free
+	}
 	var leases map[string]int
 	err = u.Reg.Update(func(s *registry.State) error {
 		s.Put(registry.World{ID: a.ID, Dir: absDir, Project: a.Project, Phase: registry.Creating}, u.Now())
+		// A leased port that is busy but not published by this world's own containers was
+		// taken by someone else since it was leased; keeping it would make every re-run
+		// fail on it, so release it and lease a new one.
+		var stale []string
+		for key, port := range s.LeasesOf(a.ID) {
+			if !own[port] && !free(port) {
+				fmt.Fprintf(u.Log, "port %d (%s) is in use by another process; leasing a new one\n", port, key)
+				stale = append(stale, key)
+			}
+		}
+		s.Release(a.ID, stale)
 		var err error
 		leases, err = s.Lease(a.ID, keys, u.Alloc)
 		return err
 	})
 	if err != nil {
+		return nil, err
+	}
+	if err := u.step(stepRegistered); err != nil {
 		return nil, err
 	}
 
@@ -160,6 +219,9 @@ func (u *Upper) Up(ctx context.Context, absDir string) (*UpResult, error) {
 	if err := writeIfChanged(filepath.Join(absDir, filepath.FromSlash(EnvPath)), env, 0o600); err != nil {
 		return nil, err
 	}
+	if err := u.step(stepFiles); err != nil {
+		return nil, err
+	}
 
 	args := []string{"compose", "-p", a.Project, "--project-directory", absDir}
 	for _, f := range a.Files {
@@ -168,6 +230,9 @@ func (u *Upper) Up(ctx context.Context, absDir string) (*UpResult, error) {
 	args = append(args, "-f", ovPath, "up", "-d", "--wait")
 	if err := u.Run(ctx, absDir, u.Log, args...); err != nil {
 		return nil, fmt.Errorf("docker compose up failed; world %s left in phase %q (re-run `worldtree up` or `worldtree gc`): %w", a.ID, registry.Creating, err)
+	}
+	if err := u.step(stepStarted); err != nil {
+		return nil, err
 	}
 
 	err = u.Reg.Update(func(s *registry.State) error {
