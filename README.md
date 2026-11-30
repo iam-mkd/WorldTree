@@ -264,13 +264,17 @@ Homebrew and release binaries.
 ## Development
 
 ```sh
-make test     # unit tests (compose acceptance tests are skipped without the docker CLI; no daemon needed)
-make lint     # gofmt, go vet, staticcheck
+make test          # unit tests (compose acceptance tests are skipped without the docker CLI; no daemon needed)
+make integration   # real Docker, no mocks: two isolated worlds of the Spring sample, down's cleanup paths
+make lint          # gofmt, go vet, staticcheck (including the integration tests)
 make build
 ```
 
-Every change goes through a pull request. CI runs lint on Linux and build + tests on Linux, macOS and
-Windows.
+`make integration` needs a running Docker daemon with Compose >= 2.24; it pulls and builds images, uses a
+temporary registry, and removes every world it creates, also on failure.
+
+Every change goes through a pull request. CI runs lint on Linux, build + unit tests on Linux, macOS and
+Windows, and the integration tests on Linux as a non-root user.
 
 ## License
 
