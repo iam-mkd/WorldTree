@@ -70,3 +70,16 @@
 - Spring Boot binds `SPRING_*` names only from real environment variables, so the shell formats are the
   supported way to feed a host-run Spring app; dotenv suits direnv/compose-style loaders.
 - Detection is by image name (postgres/postgis/pgvector, redis/valkey/keydb) plus a published standard port.
+
+## 2026-11-30 — Re-lease ports taken by other processes (Day 8)
+- On `up`, a leased port that is busy and not published by the world's own running containers is released
+  and re-leased (logged). Before, every re-run of `up` failed on it.
+- "Free" has one definition: the allocator's probe (`ports.Free`, 4 addresses) is used both for this check
+  and for picking, so they cannot disagree.
+- Own ports = the `HostConfig.PortBindings` of the world's containers in state running, restarting, paused
+  or created (via `docker inspect`), not `docker ps` output: after `up` is killed mid-start the daemon keeps
+  starting containers, so a port can be bound before `docker ps` lists it (seen on Linux CI). Exited
+  containers do not count, so a port stolen while the stack was stopped is still moved.
+- Accepted edge: a crash between create and start *plus* another process taking that exact port makes
+  `up` keep it and fail until `worldtree down && worldtree up`.
+- Cost: a world whose port moved gets a new port for that service; `worldtree env` reflects it.

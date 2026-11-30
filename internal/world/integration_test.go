@@ -11,9 +11,11 @@ package world
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -256,6 +258,124 @@ func TestIntegrationTwoWorldsAreIsolated(t *testing.T) {
 	}
 	if st := load(t, h.reg); len(st.Worlds) != 0 || len(st.Leases) != 0 {
 		t.Errorf("registry not empty after down: %+v", st)
+	}
+}
+
+// TestIntegrationUpConvergesAfterKilledComposeUp cancels a real `up` while `docker compose up`
+// is running (the compose client is killed, as when worldtree dies), then re-runs it: the
+// world must come up ready with all containers running and the ports leased before.
+func TestIntegrationUpConvergesAfterKilledComposeUp(t *testing.T) {
+	h := newHarness(t)
+	dir := filepath.Join(t.TempDir(), "crash")
+	copyDir(t, filepath.Join("..", "..", "testdata", "compose", "spring-notes"), dir)
+	id := ID(dir)
+	t.Cleanup(func() { _, _ = NewDowner(h.reg, h.log).Down(context.Background(), dir) })
+
+	errKilled := errors.New("killed by the test after compose created a container")
+	ctx, cancel := context.WithCancelCause(context.Background())
+	upDone := make(chan struct{})
+
+	// mu orders the kill against the end of the real `docker compose up`: the scenario only
+	// counts if the kill happened while compose was still running.
+	var mu sync.Mutex
+	composeReturned, killedWhileRunning := false, false
+	u := NewUpper(h.reg, h.log)
+	runCompose := u.Run
+	u.Run = func(ctx context.Context, dir string, log io.Writer, args ...string) error {
+		err := runCompose(ctx, dir, log, args...)
+		mu.Lock()
+		composeReturned = true
+		mu.Unlock()
+		return err
+	}
+	go func() {
+		for i := 0; i < 3000; i++ { // up to 5 min (first run builds the image)
+			select {
+			case <-upDone:
+				return // up returned on its own: no kill
+			default:
+			}
+			out, _ := queryDocker(context.Background(), "ps", "-aq", "--filter", "label="+compose.LabelWorld+"="+id)
+			if len(strings.Fields(string(out))) > 0 {
+				mu.Lock()
+				if !composeReturned {
+					cancel(errKilled)
+					killedWhileRunning = true
+				}
+				mu.Unlock()
+				return
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+	}()
+	_, err := u.Up(ctx, dir)
+	close(upDone)
+	cancel(nil)
+	mu.Lock()
+	killed := killedWhileRunning
+	mu.Unlock()
+	if !killed {
+		t.Fatalf("the kill did not land while docker compose up was running (up err: %v)", err)
+	}
+	// up reports the context's cause when compose dies under a cancelled context.
+	if !errors.Is(err, errKilled) {
+		t.Fatalf("up did not fail because of the container-triggered kill (err: %v)", err)
+	}
+	st := load(t, h.reg)
+	if w := st.Worlds[id]; w == nil || w.Phase != registry.Creating {
+		t.Fatalf("after the kill: world = %+v, want phase creating", w)
+	}
+	leased := st.LeasesOf(id)
+	if len(leased) == 0 {
+		t.Fatal("after the kill: no leases recorded, nothing for the re-run to keep")
+	}
+
+	res := h.up(dir)
+	for k, p := range leased {
+		if res.Leases[k] != p {
+			t.Errorf("lease %s moved %d -> %d across the crash", k, p, res.Leases[k])
+		}
+	}
+	waitGet(t, fmt.Sprintf("http://127.0.0.1:%d/notes", leasedPort(t, res, "app", 8080)))
+	worlds, err := List(context.Background(), h.reg, queryDocker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(worlds) != 1 || worlds[0].Phase != registry.Ready || worlds[0].Running != 3 {
+		t.Errorf("after re-run: %+v, want one ready world with 3 running containers", worlds)
+	}
+}
+
+// TestIntegrationUpReleasesPortTakenByAnotherProcess: the world's containers are stopped, a
+// non-worldtree process takes the app's leased port, and `up` must move the app to a new port
+// instead of failing on every re-run.
+func TestIntegrationUpReleasesPortTakenByAnotherProcess(t *testing.T) {
+	h := newHarness(t)
+	dir := filepath.Join(t.TempDir(), "stolen")
+	copyDir(t, filepath.Join("..", "..", "testdata", "compose", "spring-notes"), dir)
+	first := h.up(dir)
+	oldPort := leasedPort(t, first, "app", 8080)
+
+	// Stop the stack but keep the world (registry entry and leases), as after a reboot.
+	if _, err := queryDocker(context.Background(), "compose", "-p", first.Project, "down"); err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("tcp", fmt.Sprintf("0.0.0.0:%d", oldPort))
+	if err != nil {
+		t.Fatalf("taking port %d: %v", oldPort, err)
+	}
+	defer ln.Close()
+
+	second := h.up(dir)
+	newPort := leasedPort(t, second, "app", 8080)
+	if newPort == oldPort {
+		t.Fatalf("app still on stolen port %d", oldPort)
+	}
+	if got := waitGet(t, fmt.Sprintf("http://127.0.0.1:%d/notes", newPort)); !strings.Contains(got, "notes") {
+		t.Errorf("app on new port %d answered %q", newPort, got)
+	}
+	if !strings.Contains(h.log.String(), fmt.Sprintf("port %d", oldPort)) {
+		t.Error("up did not report the re-leased port")
 	}
 }
 

@@ -54,6 +54,8 @@ worktree/                          worldtree up
   data and cache keys cannot leak between agents.
 - **Crash-safe by design.** The world is recorded in the registry *before* anything is created in Docker,
   and every step of `up` is idempotent: re-running it continues from what exists and keeps the same ports.
+  Tests kill `up` after every step (and mid-`docker compose up` on real Docker) and check that a re-run
+  converges. If another program has taken a leased port meanwhile, `up` moves that service to a new port.
 - **Refuses what it cannot isolate** instead of pretending: host networking, pinned subnets and static IPs
   are errors; external volumes/networks, `pid: host` and the Docker socket are warnings.
 
@@ -249,8 +251,6 @@ the world's directory, Postgres data (separate server), Redis data (separate ser
 
 - URLs and ports baked into an app's own config (OAuth redirect URLs, `LOCAL_DOMAIN`, a hard-coded
   `localhost:8080`) are not rewritten.
-- If another program grabs a leased port after it was leased, re-running `up` keeps failing on it
-  (known issue; fix planned).
 - Each world runs its own database server: memory cost scales with the number of worlds
   (idle Postgres about 50 MB). Template-DB cloning and snapshots are out of scope for the MVP.
 

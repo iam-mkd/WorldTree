@@ -31,6 +31,22 @@ func (s *State) Remove(id string) {
 	s.Leases = kept
 }
 
+// Release drops the world's leases for keys, so the next Lease picks new ports for them.
+func (s *State) Release(id string, keys []string) {
+	drop := map[string]bool{}
+	for _, k := range keys {
+		drop[k] = true
+	}
+	kept := s.Leases[:0]
+	for _, l := range s.Leases {
+		if l.World == id && drop[l.Key] {
+			continue
+		}
+		kept = append(kept, l)
+	}
+	s.Leases = kept
+}
+
 // LeasesOf returns the world's leases as key -> port.
 func (s *State) LeasesOf(id string) map[string]int {
 	m := map[string]int{}
