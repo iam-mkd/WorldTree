@@ -8,8 +8,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/iam-mkd/WorldTree/internal/compose"
@@ -104,39 +104,41 @@ func (u *Upper) step(name string) error {
 	return u.crashAfter(name)
 }
 
-// publishedPort matches the host side of a `docker ps` port mapping: "0.0.0.0:21000->8080/tcp",
-// "[::]:21000->8080/tcp", and ranges Docker CLI >= 29 groups: "0.0.0.0:21000-21002->7100-7102/tcp".
-var publishedPort = regexp.MustCompile(`:(\d+)(?:-(\d+))?->`)
+// ownStates are container states whose configured port bindings count as the world's own.
+// "created" covers a container the daemon is still starting after `up` was killed mid-way:
+// its port can already be bound while `docker ps` does not list it as running yet.
+var ownStates = map[string]bool{"running": true, "restarting": true, "paused": true, "created": true}
 
-// ownPorts returns the host ports published by the world's running containers.
+// ownPorts returns the host ports the world's live containers are configured to publish
+// (HostConfig.PortBindings), whatever `docker ps` shows at that moment. Exited containers do
+// not count, so a port taken by someone else while the stack was stopped is still re-leased.
 func (u *Upper) ownPorts(ctx context.Context, id string) (map[int]bool, error) {
-	out, err := u.Query(ctx, "ps", "--filter", "label="+compose.LabelWorld+"="+id, "--format", "{{.Ports}}")
+	out, err := u.Query(ctx, "ps", "-aq", "--filter", "label="+compose.LabelWorld+"="+id)
 	if err != nil {
-		return nil, fmt.Errorf("listing ports of world %s: %w", id, err)
+		return nil, fmt.Errorf("listing containers of world %s: %w", id, err)
 	}
-	return parsePublishedPorts(string(out)), nil
-}
-
-// parsePublishedPorts returns every host port in `docker ps --format {{.Ports}}` output,
-// expanding grouped ranges.
-func parsePublishedPorts(s string) map[int]bool {
+	ids := strings.Fields(string(out))
 	own := map[int]bool{}
-	for _, m := range publishedPort.FindAllStringSubmatch(s, -1) {
-		lo, err := strconv.Atoi(m[1])
-		if err != nil {
+	if len(ids) == 0 {
+		return own, nil
+	}
+	format := `{{.State.Status}}{{range $p, $b := .HostConfig.PortBindings}}{{range $b}} {{.HostPort}}{{end}}{{end}}`
+	out, err = u.Query(ctx, append([]string{"inspect", "--format", format}, ids...)...)
+	if err != nil {
+		return nil, fmt.Errorf("inspecting containers of world %s: %w", id, err)
+	}
+	for _, line := range strings.Split(string(out), "\n") {
+		f := strings.Fields(line)
+		if len(f) == 0 || !ownStates[f[0]] {
 			continue
 		}
-		hi := lo
-		if m[2] != "" {
-			if hi, err = strconv.Atoi(m[2]); err != nil || hi < lo || hi-lo > 65535 {
-				continue
+		for _, hp := range f[1:] {
+			if p, err := strconv.Atoi(hp); err == nil {
+				own[p] = true
 			}
 		}
-		for p := lo; p <= hi; p++ {
-			own[p] = true
-		}
 	}
-	return own
+	return own, nil
 }
 
 // UpResult describes a world after a successful `up`.

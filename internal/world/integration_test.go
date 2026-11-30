@@ -274,6 +274,20 @@ func TestIntegrationUpConvergesAfterKilledComposeUp(t *testing.T) {
 	errKilled := errors.New("killed by the test after compose created a container")
 	ctx, cancel := context.WithCancelCause(context.Background())
 	upDone := make(chan struct{})
+
+	// mu orders the kill against the end of the real `docker compose up`: the scenario only
+	// counts if the kill happened while compose was still running.
+	var mu sync.Mutex
+	composeReturned, killedWhileRunning := false, false
+	u := NewUpper(h.reg, h.log)
+	runCompose := u.Run
+	u.Run = func(ctx context.Context, dir string, log io.Writer, args ...string) error {
+		err := runCompose(ctx, dir, log, args...)
+		mu.Lock()
+		composeReturned = true
+		mu.Unlock()
+		return err
+	}
 	go func() {
 		for i := 0; i < 3000; i++ { // up to 5 min (first run builds the image)
 			select {
@@ -283,17 +297,27 @@ func TestIntegrationUpConvergesAfterKilledComposeUp(t *testing.T) {
 			}
 			out, _ := queryDocker(context.Background(), "ps", "-aq", "--filter", "label="+compose.LabelWorld+"="+id)
 			if len(strings.Fields(string(out))) > 0 {
-				cancel(errKilled)
+				mu.Lock()
+				if !composeReturned {
+					cancel(errKilled)
+					killedWhileRunning = true
+				}
+				mu.Unlock()
 				return
 			}
 			time.Sleep(100 * time.Millisecond)
 		}
 	}()
-	_, err := NewUpper(h.reg, h.log).Up(ctx, dir)
+	_, err := u.Up(ctx, dir)
 	close(upDone)
 	cancel(nil)
-	// The scenario only counts if this up failed because of the test's kill, which up reports by
-	// wrapping the context's cause: an unrelated compose error or a normal success cannot pass.
+	mu.Lock()
+	killed := killedWhileRunning
+	mu.Unlock()
+	if !killed {
+		t.Fatalf("the kill did not land while docker compose up was running (up err: %v)", err)
+	}
+	// up reports the context's cause when compose dies under a cancelled context.
 	if !errors.Is(err, errKilled) {
 		t.Fatalf("up did not fail because of the container-triggered kill (err: %v)", err)
 	}

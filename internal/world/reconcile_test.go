@@ -109,51 +109,44 @@ func TestUpReleasesLeaseTakenByAnotherProcess(t *testing.T) {
 	}
 }
 
-func TestParsePublishedPorts(t *testing.T) {
-	// Real `docker ps --format {{.Ports}}` shapes: single IPv4/IPv6 mappings, a loopback bind,
-	// an unpublished port, and a range Docker CLI >= 29 groups (one container, two lines).
-	out := "0.0.0.0:21000->8080/tcp, [::]:21000->8080/tcp\n" +
-		"127.0.0.1:21005->5432/tcp, 6379/tcp\n" +
-		"0.0.0.0:21001-21003->7100-7102/tcp, [::]:21001-21003->7100-7102/tcp\n"
-	got := parsePublishedPorts(out)
-	want := map[int]bool{21000: true, 21001: true, 21002: true, 21003: true, 21005: true}
-	if len(got) != len(want) {
-		t.Errorf("got %v, want %v", got, want)
-	}
-	for p := range want {
-		if !got[p] {
-			t.Errorf("port %d not recognised as published (got %v)", p, got)
-		}
-	}
-}
-
-// TestUpKeepsLeasePublishedByOwnContainers: a re-run of a running world sees its own ports as
-// busy; they must be kept, not re-leased.
-func TestUpKeepsLeasePublishedByOwnContainers(t *testing.T) {
-	u, _ := newTestUpper(t, colliding)
-	dir := projectDir(t, "docker-compose.yml")
-	first, err := u.Up(context.Background(), dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var port int
-	for _, p := range first.Leases {
-		port = p
-	}
-	u.Alloc.Probe = func(int) bool { return false }
-	u.Query = func(_ context.Context, args ...string) ([]byte, error) {
-		if args[0] == "ps" && strings.Contains(strings.Join(args, " "), "{{.Ports}}") {
-			return []byte("0.0.0.0:" + strconv.Itoa(port) + "->5432/tcp, [::]:" + strconv.Itoa(port) + "->5432/tcp\n"), nil
-		}
-		return nil, nil
-	}
-	second, err := u.Up(context.Background(), dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for k, p := range first.Leases {
-		if second.Leases[k] != p {
-			t.Errorf("own port re-leased: %s %d -> %d", k, p, second.Leases[k])
-		}
+// TestUpOwnPortsFollowContainerState: a re-run sees its own ports as busy. Ports a live
+// container is configured to publish (running, or created: still being started by the daemon
+// after a killed `up`) are kept; a port held while the world's container is exited belongs
+// to someone else and is re-leased.
+func TestUpOwnPortsFollowContainerState(t *testing.T) {
+	for state, keep := range map[string]bool{"running": true, "created": true, "restarting": true, "exited": false} {
+		t.Run(state, func(t *testing.T) {
+			u, _ := newTestUpper(t, colliding)
+			dir := projectDir(t, "docker-compose.yml")
+			first, err := u.Up(context.Background(), dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var key string
+			var port int
+			for k, p := range first.Leases {
+				key, port = k, p
+			}
+			u.Alloc.Probe = func(p int) bool { return p != port } // the leased port is bound
+			u.Query = func(_ context.Context, args ...string) ([]byte, error) {
+				call := strings.Join(args, " ")
+				switch {
+				case strings.Contains(call, LabelCleanup):
+					return nil, nil // no cleanup container
+				case args[0] == "ps":
+					return []byte("c1\n"), nil
+				case args[0] == "inspect":
+					return []byte(state + " " + strconv.Itoa(port) + "\n"), nil
+				}
+				return nil, nil
+			}
+			second, err := u.Up(context.Background(), dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if kept := second.Leases[key] == port; kept != keep {
+				t.Errorf("container %s: lease %d -> %d, want kept=%v", state, port, second.Leases[key], keep)
+			}
+		})
 	}
 }
