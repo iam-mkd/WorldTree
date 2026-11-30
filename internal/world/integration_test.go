@@ -271,22 +271,40 @@ func TestIntegrationUpConvergesAfterKilledComposeUp(t *testing.T) {
 	t.Cleanup(func() { _, _ = NewDowner(h.reg, h.log).Down(context.Background(), dir) })
 
 	ctx, cancel := context.WithCancel(context.Background())
-	go func() { // kill as soon as compose has created the first container of the world
+	killed := make(chan bool, 1) // true: cancelled because compose had created a container
+	go func() {
 		defer cancel()
-		for i := 0; i < 600; i++ {
+		for i := 0; i < 3000; i++ { // up to 5 min (first run builds the image)
 			out, _ := queryDocker(context.Background(), "ps", "-aq", "--filter", "label="+compose.LabelWorld+"="+id)
 			if len(strings.Fields(string(out))) > 0 {
+				killed <- true
 				return
 			}
-			time.Sleep(500 * time.Millisecond)
+			if ctx.Err() != nil {
+				killed <- false // up returned on its own before any container existed
+				return
+			}
+			time.Sleep(100 * time.Millisecond)
 		}
+		killed <- false
 	}()
 	_, err := NewUpper(h.reg, h.log).Up(ctx, dir)
 	cancel()
-	if err == nil {
-		t.Log("up finished before it could be killed; the re-run below is then a plain idempotent re-run")
+	// The scenario only counts if compose was killed mid-up, after containers and leases existed.
+	if !<-killed {
+		t.Fatalf("up was not interrupted by a container-triggered kill (up err: %v)", err)
 	}
-	leased := load(t, h.reg).LeasesOf(id)
+	if err == nil {
+		t.Fatal("up completed before the kill landed; the crash scenario was not exercised")
+	}
+	st := load(t, h.reg)
+	if w := st.Worlds[id]; w == nil || w.Phase != registry.Creating {
+		t.Fatalf("after the kill: world = %+v, want phase creating", w)
+	}
+	leased := st.LeasesOf(id)
+	if len(leased) == 0 {
+		t.Fatal("after the kill: no leases recorded, nothing for the re-run to keep")
+	}
 
 	res := h.up(dir)
 	for k, p := range leased {

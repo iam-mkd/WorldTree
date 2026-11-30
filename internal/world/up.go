@@ -104,7 +104,9 @@ func (u *Upper) step(name string) error {
 	return u.crashAfter(name)
 }
 
-var publishedPort = regexp.MustCompile(`:(\d+)->`)
+// publishedPort matches the host side of a `docker ps` port mapping: "0.0.0.0:21000->8080/tcp",
+// "[::]:21000->8080/tcp", and ranges Docker CLI >= 29 groups: "0.0.0.0:21000-21002->7100-7102/tcp".
+var publishedPort = regexp.MustCompile(`:(\d+)(?:-(\d+))?->`)
 
 // ownPorts returns the host ports published by the world's running containers.
 func (u *Upper) ownPorts(ctx context.Context, id string) (map[int]bool, error) {
@@ -112,13 +114,29 @@ func (u *Upper) ownPorts(ctx context.Context, id string) (map[int]bool, error) {
 	if err != nil {
 		return nil, fmt.Errorf("listing ports of world %s: %w", id, err)
 	}
+	return parsePublishedPorts(string(out)), nil
+}
+
+// parsePublishedPorts returns every host port in `docker ps --format {{.Ports}}` output,
+// expanding grouped ranges.
+func parsePublishedPorts(s string) map[int]bool {
 	own := map[int]bool{}
-	for _, m := range publishedPort.FindAllStringSubmatch(string(out), -1) {
-		if p, err := strconv.Atoi(m[1]); err == nil {
+	for _, m := range publishedPort.FindAllStringSubmatch(s, -1) {
+		lo, err := strconv.Atoi(m[1])
+		if err != nil {
+			continue
+		}
+		hi := lo
+		if m[2] != "" {
+			if hi, err = strconv.Atoi(m[2]); err != nil || hi < lo || hi-lo > 65535 {
+				continue
+			}
+		}
+		for p := lo; p <= hi; p++ {
 			own[p] = true
 		}
 	}
-	return own, nil
+	return own
 }
 
 // UpResult describes a world after a successful `up`.

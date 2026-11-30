@@ -109,6 +109,24 @@ func TestUpReleasesLeaseTakenByAnotherProcess(t *testing.T) {
 	}
 }
 
+func TestParsePublishedPorts(t *testing.T) {
+	// Real `docker ps --format {{.Ports}}` shapes: single IPv4/IPv6 mappings, a loopback bind,
+	// an unpublished port, and a range Docker CLI >= 29 groups (one container, two lines).
+	out := "0.0.0.0:21000->8080/tcp, [::]:21000->8080/tcp\n" +
+		"127.0.0.1:21005->5432/tcp, 6379/tcp\n" +
+		"0.0.0.0:21001-21003->7100-7102/tcp, [::]:21001-21003->7100-7102/tcp\n"
+	got := parsePublishedPorts(out)
+	want := map[int]bool{21000: true, 21001: true, 21002: true, 21003: true, 21005: true}
+	if len(got) != len(want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+	for p := range want {
+		if !got[p] {
+			t.Errorf("port %d not recognised as published (got %v)", p, got)
+		}
+	}
+}
+
 // TestUpKeepsLeasePublishedByOwnContainers: a re-run of a running world sees its own ports as
 // busy; they must be kept, not re-leased.
 func TestUpKeepsLeasePublishedByOwnContainers(t *testing.T) {
