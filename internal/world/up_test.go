@@ -158,6 +158,20 @@ func TestUpRegistersLeasesWritesOverrideAndRunsCompose(t *testing.T) {
 	}
 }
 
+func TestUpReportsCancellationCause(t *testing.T) {
+	u, _ := newTestUpper(t, colliding)
+	cause := errors.New("worldtree interrupted")
+	ctx, cancel := context.WithCancelCause(context.Background())
+	u.Run = func(context.Context, string, io.Writer, ...string) error {
+		cancel(cause) // compose dies because up was cancelled
+		return errors.New("signal: killed")
+	}
+	_, err := u.Up(ctx, projectDir(t, "docker-compose.yml"))
+	if !errors.Is(err, cause) {
+		t.Errorf("err = %v, want it to wrap the cancellation cause", err)
+	}
+}
+
 func TestUpIsIdempotentAndKeepsPorts(t *testing.T) {
 	u, _ := newTestUpper(t, colliding)
 	dir := projectDir(t, "docker-compose.yml")

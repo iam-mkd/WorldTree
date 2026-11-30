@@ -247,6 +247,9 @@ func (u *Upper) Up(ctx context.Context, absDir string) (*UpResult, error) {
 	}
 	args = append(args, "-f", ovPath, "up", "-d", "--wait")
 	if err := u.Run(ctx, absDir, u.Log, args...); err != nil {
+		if cause := context.Cause(ctx); cause != nil { // compose was killed because up was cancelled
+			err = errors.Join(err, cause)
+		}
 		return nil, fmt.Errorf("docker compose up failed; world %s left in phase %q (re-run `worldtree up` or `worldtree gc`): %w", a.ID, registry.Creating, err)
 	}
 	if err := u.step(stepStarted); err != nil {

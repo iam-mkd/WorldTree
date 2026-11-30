@@ -11,6 +11,7 @@ package world
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -270,32 +271,31 @@ func TestIntegrationUpConvergesAfterKilledComposeUp(t *testing.T) {
 	id := ID(dir)
 	t.Cleanup(func() { _, _ = NewDowner(h.reg, h.log).Down(context.Background(), dir) })
 
-	ctx, cancel := context.WithCancel(context.Background())
-	killed := make(chan bool, 1) // true: cancelled because compose had created a container
+	errKilled := errors.New("killed by the test after compose created a container")
+	ctx, cancel := context.WithCancelCause(context.Background())
+	upDone := make(chan struct{})
 	go func() {
-		defer cancel()
 		for i := 0; i < 3000; i++ { // up to 5 min (first run builds the image)
+			select {
+			case <-upDone:
+				return // up returned on its own: no kill
+			default:
+			}
 			out, _ := queryDocker(context.Background(), "ps", "-aq", "--filter", "label="+compose.LabelWorld+"="+id)
 			if len(strings.Fields(string(out))) > 0 {
-				killed <- true
-				return
-			}
-			if ctx.Err() != nil {
-				killed <- false // up returned on its own before any container existed
+				cancel(errKilled)
 				return
 			}
 			time.Sleep(100 * time.Millisecond)
 		}
-		killed <- false
 	}()
 	_, err := NewUpper(h.reg, h.log).Up(ctx, dir)
-	cancel()
-	// The scenario only counts if compose was killed mid-up, after containers and leases existed.
-	if !<-killed {
-		t.Fatalf("up was not interrupted by a container-triggered kill (up err: %v)", err)
-	}
-	if err == nil {
-		t.Fatal("up completed before the kill landed; the crash scenario was not exercised")
+	close(upDone)
+	cancel(nil)
+	// The scenario only counts if this up failed because of the test's kill, which up reports by
+	// wrapping the context's cause: an unrelated compose error or a normal success cannot pass.
+	if !errors.Is(err, errKilled) {
+		t.Fatalf("up did not fail because of the container-triggered kill (err: %v)", err)
 	}
 	st := load(t, h.reg)
 	if w := st.Worlds[id]; w == nil || w.Phase != registry.Creating {
