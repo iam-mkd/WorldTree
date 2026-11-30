@@ -1,0 +1,304 @@
+//go:build integration
+
+// Integration tests against a real Docker daemon: no fakes. Run with
+//
+//	go test -tags integration -timeout 30m ./internal/world/
+//
+// They use a temporary registry (never the user's), real images and real ports, and remove
+// every world they create, also when they fail.
+package world
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"io"
+	"io/fs"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/iam-mkd/WorldTree/internal/compose"
+	"github.com/iam-mkd/WorldTree/internal/registry"
+)
+
+// syncBuffer collects compose output from up and down; printed only if the test fails.
+type syncBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
+}
+
+type harness struct {
+	t   *testing.T
+	reg *registry.Registry
+	log *syncBuffer
+}
+
+func newHarness(t *testing.T) *harness {
+	t.Helper()
+	if _, err := compose.CheckVersion(context.Background()); err != nil {
+		t.Fatalf("integration tests need docker compose >= 2.24: %v", err)
+	}
+	if _, err := queryDocker(context.Background(), "info", "--format", "{{.ServerVersion}}"); err != nil {
+		t.Fatalf("integration tests need a running Docker daemon: %v", err)
+	}
+	reg, err := registry.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := &harness{t: t, reg: reg, log: &syncBuffer{}}
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("docker output:\n%s", h.log.String())
+		}
+	})
+	return h
+}
+
+// up brings a world up and registers a cleanup that removes it even if the test fails.
+func (h *harness) up(dir string) *UpResult {
+	h.t.Helper()
+	h.t.Cleanup(func() {
+		if _, err := NewDowner(h.reg, h.log).Down(context.Background(), dir); err != nil {
+			h.t.Errorf("cleanup down %s: %v", dir, err)
+		}
+	})
+	res, err := NewUpper(h.reg, h.log).Up(context.Background(), dir)
+	if err != nil {
+		h.t.Fatalf("up %s: %v", dir, err)
+	}
+	return res
+}
+
+func (h *harness) down(dir string) *DownResult {
+	h.t.Helper()
+	res, err := NewDowner(h.reg, h.log).Down(context.Background(), dir)
+	if err != nil {
+		h.t.Fatalf("down %s: %v", dir, err)
+	}
+	return res
+}
+
+// labelled counts the Docker resources carrying the world label of id.
+func (h *harness) labelled(id string) string {
+	h.t.Helper()
+	filter := "label=" + compose.LabelWorld + "=" + id
+	var parts []string
+	for _, list := range [][]string{
+		{"ps", "-aq", "--filter", filter},
+		{"volume", "ls", "-q", "--filter", filter},
+		{"network", "ls", "-q", "--filter", filter},
+	} {
+		out, err := queryDocker(context.Background(), list...)
+		if err != nil {
+			h.t.Fatal(err)
+		}
+		parts = append(parts, fmt.Sprintf("%s=%d", list[0], len(strings.Fields(string(out)))))
+	}
+	return strings.Join(parts, " ")
+}
+
+func copyDir(t *testing.T, src, dst string) {
+	t.Helper()
+	err := filepath.WalkDir(src, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(src, p)
+		target := filepath.Join(dst, rel)
+		if d.IsDir() {
+			return os.MkdirAll(target, 0o755)
+		}
+		data, err := os.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(target, data, 0o644)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func leasedPort(t *testing.T, res *UpResult, service string, target uint32) int {
+	t.Helper()
+	for _, r := range res.Plan.Ports {
+		if r.Service == service && r.Port.Target == target {
+			return res.Leases[r.Key]
+		}
+	}
+	t.Fatalf("no leased port for %s:%d", service, target)
+	return 0
+}
+
+// request sends one request bounded by timeout, including reading the body.
+func request(method, u string, timeout time.Duration) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, method, u, nil)
+	if err != nil {
+		return "", err
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return "", err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("status %d: %s", resp.StatusCode, body)
+	}
+	return string(body), nil
+}
+
+// waitGet retries GET until the app answers 200 (it has no healthcheck, so `up --wait` can
+// return before Spring has started), then returns the body. Only safe methods are retried.
+func waitGet(t *testing.T, u string) string {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Minute)
+	for {
+		body, err := request(http.MethodGet, u, 10*time.Second)
+		if err == nil {
+			return body
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("GET %s: %v", u, err)
+		}
+		time.Sleep(2 * time.Second)
+	}
+}
+
+// once sends a non-idempotent request exactly once; a retry could write twice.
+func once(t *testing.T, method, u string) string {
+	t.Helper()
+	body, err := request(method, u, 30*time.Second)
+	if err != nil {
+		t.Fatalf("%s %s: %v", method, u, err)
+	}
+	return body
+}
+
+// TestIntegrationTwoWorldsAreIsolated is the Day 7 acceptance test: two copies of the Spring
+// sample, whose compose file collides on container names, host ports and volume names, run
+// side by side; a note written through world A's app (Postgres + Redis) is absent in world B;
+// down leaves nothing labelled behind and an empty registry.
+func TestIntegrationTwoWorldsAreIsolated(t *testing.T) {
+	h := newHarness(t)
+	root := t.TempDir()
+	dirA, dirB := filepath.Join(root, "agent-a"), filepath.Join(root, "agent-b")
+	copyDir(t, filepath.Join("..", "..", "testdata", "compose", "spring-notes"), dirA)
+	copyDir(t, filepath.Join("..", "..", "testdata", "compose", "spring-notes"), dirB)
+
+	a := h.up(dirA)
+	b := h.up(dirB)
+	if a.Project == b.Project {
+		t.Fatalf("both worlds use project %s", a.Project)
+	}
+	for ka, pa := range a.Leases {
+		for kb, pb := range b.Leases {
+			if pa == pb {
+				t.Errorf("port %d leased to both worlds (%s, %s)", pa, ka, kb)
+			}
+		}
+	}
+
+	appA := fmt.Sprintf("http://127.0.0.1:%d/notes", leasedPort(t, a, "app", 8080))
+	appB := fmt.Sprintf("http://127.0.0.1:%d/notes", leasedPort(t, b, "app", 8080))
+	waitGet(t, appA) // both apps ready before the single write
+	waitGet(t, appB)
+	once(t, http.MethodPost, appA+"?text="+url.QueryEscape("only-in-a"))
+	if got := once(t, http.MethodGet, appA); !strings.Contains(got, "only-in-a") || !strings.Contains(got, `"writes":"1"`) {
+		t.Errorf("world A lost its own write: %s", got)
+	}
+	if got := once(t, http.MethodGet, appB); strings.Contains(got, "only-in-a") || !strings.Contains(got, `"writes":"null"`) {
+		t.Errorf("world A's data (Postgres or Redis) leaked into world B: %s", got)
+	}
+
+	worlds, err := List(context.Background(), h.reg, queryDocker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(worlds) != 2 {
+		t.Fatalf("ps lists %d worlds, want 2", len(worlds))
+	}
+	for _, w := range worlds {
+		if w.Phase != registry.Ready || w.Running != 3 || w.Containers != 3 {
+			t.Errorf("world %s: phase %s, %d/%d running; want ready, 3/3", w.ID, w.Phase, w.Running, w.Containers)
+		}
+	}
+
+	for _, w := range []*UpResult{a, b} {
+		h.down(w.Dir)
+		if got := h.labelled(w.ID); got != "ps=0 volume=0 network=0" {
+			t.Errorf("world %s left labelled resources after down: %s", w.ID, got)
+		}
+	}
+	if st := load(t, h.reg); len(st.Worlds) != 0 || len(st.Leases) != 0 {
+		t.Errorf("registry not empty after down: %+v", st)
+	}
+}
+
+// TestIntegrationDownRemovesContainerOwnedBindData covers down's permission fallback for real.
+// A Postgres bind mount outside the project is remapped into .worldtree/binds/; the daemon
+// creates that dir as root and Postgres chowns its data to its own uid with mode 0700, so on
+// Linux a non-root `down` cannot delete it and must use the cleanup container.
+func TestIntegrationDownRemovesContainerOwnedBindData(t *testing.T) {
+	h := newHarness(t)
+	dir, outside := t.TempDir(), t.TempDir()
+	cfg := fmt.Sprintf(`services:
+  db:
+    image: postgres:17
+    environment: { POSTGRES_PASSWORD: integration }
+    volumes:
+      - type: bind
+        source: %q
+        target: /var/lib/postgresql/data
+    healthcheck: { test: ["CMD", "pg_isready", "-U", "postgres"], interval: 2s, retries: 60 }
+`, filepath.ToSlash(outside))
+	if err := os.WriteFile(filepath.Join(dir, "compose.yaml"), []byte(cfg), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	res := h.up(dir)
+	data := filepath.Join(dir, ".worldtree", "binds", "db")
+	if _, err := os.Stat(data); err != nil {
+		t.Fatalf("remapped bind dir missing after up: %v", err)
+	}
+	if entries, _ := os.ReadDir(outside); len(entries) != 0 {
+		t.Errorf("postgres wrote into the original bind source %s; it must stay untouched", outside)
+	}
+
+	h.down(dir)
+	if _, err := os.Stat(filepath.Join(dir, ".worldtree")); !os.IsNotExist(err) {
+		t.Errorf(".worldtree still exists after down: %v", err)
+	}
+	if got := h.labelled(res.ID); got != "ps=0 volume=0 network=0" {
+		t.Errorf("labelled resources left: %s", got)
+	}
+	fallback := strings.Contains(h.log.String(), "holds files owned by a container user")
+	if runtime.GOOS == "linux" && os.Getuid() != 0 && !fallback {
+		t.Error("on Linux as non-root, down should have needed the cleanup container (fallback not exercised)")
+	}
+	t.Logf("cleanup-container fallback used: %v (GOOS=%s)", fallback, runtime.GOOS)
+}
