@@ -486,6 +486,15 @@ func TestIntegrationGCAfterKill9MidUp(t *testing.T) {
 	}
 	exited := make(chan error, 1)
 	go func() { exited <- up.Wait() }()
+	// Runs before the Down cleanup above (cleanups are LIFO): a failed test must not leave
+	// `up` running, holding the world lock or creating resources.
+	var waited bool
+	t.Cleanup(func() {
+		if !waited {
+			_ = up.Process.Kill()
+			<-exited
+		}
+	})
 	created := false
 	for i := 0; i < 3000 && !created; i++ { // up to 5 min (first run builds the image)
 		select {
@@ -506,6 +515,7 @@ func TestIntegrationGCAfterKill9MidUp(t *testing.T) {
 		t.Fatalf("kill -9: %v", err)
 	}
 	<-exited
+	waited = true
 
 	if w := load(t, h.reg).Worlds[id]; w == nil || w.Phase != registry.Creating {
 		t.Fatalf("after kill -9: world = %+v, want phase creating", w)

@@ -194,7 +194,7 @@ harmless.
 | `worldtree down [dir]` | available | Remove the world's containers, networks, volumes (incl. its database), ports, registry record and `.worldtree/`; works after the dir is deleted |
 | `worldtree ps` | available | List worlds with phase, running containers, ports and dir; flags worlds whose dir is gone |
 | `worldtree env [dir]` | available | Print the world's ports, `DATABASE_URL`, `SPRING_DATASOURCE_*`, `REDIS_URL`; `--format dotenv\|sh\|powershell` |
-| `worldtree gc [--yes]` | available | List orphans (deleted dir, killed or failed first `up`, unfinished `down`, unregistered resources, stray leases); `--yes` removes them. Never touches a busy world or one that was ready once |
+| `worldtree gc [--yes]` | available | List orphans (deleted dir, killed or failed first `up`, unfinished `down`, unregistered resources, stray leases); `--yes` removes them. Never touches a busy world, another registry's resources, or a world whose dir still exists and whose re-`up` failed after it was ready once |
 | `worldtree doctor --prove` | planned | Prove isolation: sentinel row/key written in world A is absent in B, ports and volumes not shared |
 | `worldtree init` | planned | Add worktrunk `pre-start` / `pre-remove` hooks |
 

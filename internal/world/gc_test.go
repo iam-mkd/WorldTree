@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -29,6 +30,7 @@ func TestGCFindsOrphansAndLeavesTheRest(t *testing.T) {
 		{ID: "never001", Dir: live, Phase: registry.Creating},
 		{ID: "remov001", Dir: live, Phase: registry.Removing},
 		{ID: "gone0001", Dir: gone, Phase: registry.Ready, ReadyAt: once},
+		{ID: "shared01", Dir: gone, Phase: registry.Ready, ReadyAt: once}, // same dir in another registry
 	}
 	err = reg.Update(func(s *registry.State) error {
 		for _, w := range worlds {
@@ -51,8 +53,20 @@ func TestGCFindsOrphansAndLeavesTheRest(t *testing.T) {
 		"unreg001\t" + reg.Dir() + "\n" +
 		"oldhome1\t" + filepath.Join(t.TempDir(), "removed-home") + "\n" +
 		"otherhm1\t" + otherHome + "\n" +
-		"nolabel1\t\n"
+		"nolabel1\t\n" +
+		"shared01\t" + reg.Dir() + "\n" +
+		"shared01\t" + otherHome + "\n" +
+		"shared02\t" + reg.Dir() + "\n" +
+		"shared02\t" + otherHome + "\n" +
+		"stray001\t" + otherHome + "\n"
 	fq.answers["volume ls"] = "unreg001\t" + reg.Dir() + "\n"
+	// stray001's leases are only an orphan once nothing in Docker carries its id.
+	if err := reg.Update(func(s *registry.State) error {
+		s.Leases = append(s.Leases, registry.Lease{Port: 20002, World: "stray002", Key: "db/0.0.0.0/5432/tcp"})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 
 	scan, err := d.Orphans(context.Background())
 	if err != nil {
@@ -68,7 +82,7 @@ func TestGCFindsOrphansAndLeavesTheRest(t *testing.T) {
 		"gone0001": ReasonDirGone,
 		"unreg001": ReasonUnregistered,
 		"oldhome1": ReasonHomeGone,
-		"stray001": ReasonLeasesOnly,
+		"stray002": ReasonLeasesOnly,
 	}
 	if len(got) != len(want) {
 		t.Errorf("orphans = %v, want %v", got, want)
@@ -83,6 +97,9 @@ func TestGCFindsOrphansAndLeavesTheRest(t *testing.T) {
 	}
 	if strings.Join(scan.Unlabelled, ",") != "nolabel1" {
 		t.Errorf("unlabelled = %v, want [nolabel1]", scan.Unlabelled)
+	}
+	if strings.Join(scan.Shared, ",") != "shared01,shared02" {
+		t.Errorf("shared = %v, want [shared01 shared02]", scan.Shared)
 	}
 	if n := len(load(t, reg).Worlds); n != len(worlds) {
 		t.Errorf("scan changed the registry: %d worlds, want %d", n, len(worlds))
@@ -132,8 +149,59 @@ func TestGCCollectSweepsUnregisteredByLabel(t *testing.T) {
 		t.Errorf("compose was run for a world without a known project: %v", *calls)
 	}
 	joined := strings.Join(fq.calls, "\n")
-	if !strings.Contains(joined, "label=dev.worldtree.world=unreg001") || !strings.Contains(joined, "rm -f c1") {
-		t.Errorf("no label sweep of unreg001:\n%s", joined)
+	if !strings.Contains(joined, "ps -aq --filter label=dev.worldtree.world=unreg001 --filter label=dev.worldtree.home="+reg.Dir()) ||
+		!strings.Contains(joined, "rm -f c1") {
+		t.Errorf("no home-scoped label sweep of unreg001:\n%s", joined)
+	}
+}
+
+// TestGCCollectLeavesIdSharedWithAnotherRegistry: resources with the orphan's id that another
+// registry made since the scan are not removed.
+func TestGCCollectLeavesIdSharedWithAnotherRegistry(t *testing.T) {
+	reg, err := registry.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, calls, fq := newTestDowner(reg)
+	fq.answers["ps -a"] = "unreg001\t" + reg.Dir() + "\nunreg001\t" + t.TempDir() + "\n"
+	if _, err := d.Collect(context.Background(), Orphan{ID: "unreg001", Reason: ReasonUnregistered}); !errors.Is(err, ErrShared) {
+		t.Errorf("err = %v, want ErrShared", err)
+	}
+	for _, c := range fq.calls {
+		if strings.HasPrefix(c, "rm ") || strings.Contains(c, " rm ") {
+			t.Errorf("removed something: %s", c)
+		}
+	}
+	if len(*calls) != 0 {
+		t.Errorf("compose was run: %v", *calls)
+	}
+}
+
+func TestGCCollectReleasesStrayLeasesWithoutDocker(t *testing.T) {
+	reg, err := registry.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.Update(func(s *registry.State) error {
+		s.Leases = append(s.Leases, registry.Lease{Port: 20002, World: "stray002", Key: "k"})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	d, calls, fq := newTestDowner(reg)
+	if _, err := d.Collect(context.Background(), Orphan{ID: "stray002", Reason: ReasonLeasesOnly}); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(load(t, reg).Leases); n != 0 {
+		t.Errorf("%d leases left", n)
+	}
+	for _, c := range fq.calls {
+		if !strings.Contains(c, " ls ") && !strings.HasPrefix(c, "ps -a ") {
+			t.Errorf("docker call beyond the listing: %s", c)
+		}
+	}
+	if len(*calls) != 0 {
+		t.Errorf("compose was run: %v", *calls)
 	}
 }
 
@@ -173,6 +241,33 @@ func TestGCCollectRechecksUnderTheLock(t *testing.T) {
 	}
 	if len(*calls) != 0 || load(t, u.Reg).Worlds[o.ID] == nil {
 		t.Errorf("gc touched a live world: calls = %v", *calls)
+	}
+}
+
+// TestGCKeepsLegacyReadyWorldWhoseReUpFailed: a world made ready before ReadyAt existed has
+// none in its record; it must still not be taken for a crashed first `up`.
+func TestGCKeepsLegacyReadyWorldWhoseReUpFailed(t *testing.T) {
+	u, fd := newTestUpper(t, colliding)
+	dir := projectDir(t, "docker-compose.yml")
+	if _, err := u.Up(context.Background(), dir); err != nil {
+		t.Fatal(err)
+	}
+	legacy := `{"version":1,"worlds":{"` + ID(dir) + `":{"id":"` + ID(dir) + `","dir":` + strconv.Quote(dir) +
+		`,"project":"p","phase":"ready","created_at":"2026-11-30T00:00:00Z","updated_at":"2026-11-30T00:00:00Z"}},"leases":[]}`
+	if err := os.WriteFile(u.Reg.Path(), []byte(legacy), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fd.fail = errors.New("compose failed")
+	if _, err := u.Up(context.Background(), dir); err == nil {
+		t.Fatal("want failed re-up")
+	}
+	d, _, _ := newTestDowner(u.Reg)
+	scan, err := d.Orphans(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(scan.Orphans) != 0 {
+		t.Errorf("orphans = %+v, want none", scan.Orphans)
 	}
 }
 

@@ -24,7 +24,9 @@ filesystem, and lists what is orphaned:
   - port leases of no world
 
 A world that is busy (an 'up' or 'down' is running) is never touched, and neither is a world
-that was ready once and whose later 'up' failed: it may hold data; 'up' or 'down' it yourself.
+whose dir still exists, that was ready once and whose later 'up' failed: it may hold data; 'up'
+or 'down' it yourself. Resources of other registries (another WORLDTREE_HOME) are left alone,
+also when the same dir was used with both.
 
 Without --yes nothing is changed. With --yes each orphan is removed like 'worldtree down':
 containers, networks, volumes (including its database), leases, registry record and
@@ -43,6 +45,9 @@ containers, networks, volumes (including its database), leases, registry record 
 			out := cmd.OutOrStdout()
 			for _, h := range scan.OtherHomes {
 				fmt.Fprintf(out, "skipping worlds of another registry: %s (run gc with WORLDTREE_HOME set to it)\n", h)
+			}
+			if n := len(scan.Shared); n > 0 {
+				fmt.Fprintf(out, "skipping %d world id(s) with resources of more than one registry (same dir used with two WORLDTREE_HOMEs): %v\n", n, scan.Shared)
 			}
 			if n := len(scan.Unlabelled); n > 0 {
 				fmt.Fprintf(out, "skipping %d world(s) whose resources name no registry (made before v0.1): %v\n", n, scan.Unlabelled)
@@ -72,7 +77,7 @@ containers, networks, volumes (including its database), leases, registry record 
 			for _, o := range scan.Orphans {
 				res, err := d.Collect(cmd.Context(), o)
 				switch {
-				case errors.Is(err, world.ErrBusy), errors.Is(err, world.ErrNotOrphan):
+				case errors.Is(err, world.ErrBusy), errors.Is(err, world.ErrNotOrphan), errors.Is(err, world.ErrShared):
 					fmt.Fprintf(out, "skipped %s: %v\n", o.ID, err)
 				case err != nil:
 					fmt.Fprintf(out, "failed  %s: %v\n", o.ID, err)

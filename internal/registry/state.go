@@ -13,6 +13,9 @@ func (s *State) Put(w World, now time.Time) {
 		w.CreatedAt = old.CreatedAt
 		if w.ReadyAt.IsZero() {
 			w.ReadyAt = old.ReadyAt
+			if w.ReadyAt.IsZero() && old.Phase == Ready {
+				w.ReadyAt = old.UpdatedAt // a record from before ReadyAt existed: it was ready then
+			}
 		}
 	} else {
 		w.CreatedAt = now

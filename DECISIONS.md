@@ -95,6 +95,12 @@
 - New label `dev.worldtree.home=<registry dir>` on every resource and the cleanup container. Without it a
   `gc` with one WORLDTREE_HOME (a test run) would delete the worlds of another (the user's). Resources of
   another existing registry, or with no home label (made before this), are reported and left alone.
+  A world id with resources of two registries (the same dir used with both) is skipped entirely: compose
+  down goes by project name, which is the same in both. Checked again under the lock; the label sweep of
+  an unregistered world is filtered by its home too. Explicit `down <dir>` is unchanged (it targets a dir).
+- A registry record from before `ReadyAt` with phase `ready` gets `ReadyAt = UpdatedAt` on its next `Put`.
+- Windows: worldtree puts itself into the kill-on-close job, so docker and compose inherit it at creation
+  (assigning each child after `Start` left a window in which the compose plugin could escape).
 - `gc` re-checks each orphan under its world lock (taken without waiting) before removing it, so an `up` or
   `down` that starts after the scan wins. Dry run unless `--yes`.
 - `docker compose` is tied to the worldtree process (Linux `Pdeathsig`, Windows job object with

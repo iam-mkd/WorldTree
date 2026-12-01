@@ -67,13 +67,14 @@ func (d *Downer) Down(ctx context.Context, absDir string) (*DownResult, error) {
 		return nil, err
 	}
 	defer unlock()
-	return d.remove(ctx, id, absDir, ProjectName(filepath.Base(absDir), id))
+	return d.remove(ctx, id, absDir, ProjectName(filepath.Base(absDir), id), "")
 }
 
 // remove is Down without the world lock, which the caller holds. project is used if the
 // world has no registry record ("": skip compose down, the label sweep alone removes it);
-// dir is the world dir ("" if unknown: its .worldtree is kept).
-func (d *Downer) remove(ctx context.Context, id, dir, project string) (*DownResult, error) {
+// dir is the world dir ("" if unknown: its .worldtree is kept); home, if set, limits the label
+// sweep to resources of that registry.
+func (d *Downer) remove(ctx context.Context, id, dir, project, home string) (*DownResult, error) {
 	res := &DownResult{ID: id, Project: project}
 	err := d.Reg.Update(func(s *registry.State) error {
 		w, ok := s.Worlds[id]
@@ -101,7 +102,7 @@ func (d *Downer) remove(ctx context.Context, id, dir, project string) (*DownResu
 				res.Project, id, registry.Removing, err)
 		}
 	}
-	n, err := d.sweep(ctx, id)
+	n, err := d.sweep(ctx, id, home)
 	res.Swept = n
 	if err != nil {
 		return nil, err
@@ -182,15 +183,19 @@ func ensureNoCleanup(ctx context.Context, query func(ctx context.Context, args .
 
 // sweep removes resources labelled with the world id that compose down did not, such as
 // containers started outside compose with the label, or resources of a renamed project.
-func (d *Downer) sweep(ctx context.Context, id string) (int, error) {
-	filter := "label=" + compose.LabelWorld + "=" + id
+// A non-empty home limits it to resources labelled with that registry dir.
+func (d *Downer) sweep(ctx context.Context, id, home string) (int, error) {
+	filters := []string{"--filter", "label=" + compose.LabelWorld + "=" + id}
+	if home != "" {
+		filters = append(filters, "--filter", "label="+compose.LabelHome+"="+home)
+	}
 	kinds := []struct {
 		list []string
 		rm   []string
 	}{
-		{[]string{"ps", "-aq", "--filter", filter}, []string{"rm", "-f"}},
-		{[]string{"volume", "ls", "-q", "--filter", filter}, []string{"volume", "rm", "-f"}},
-		{[]string{"network", "ls", "-q", "--filter", filter}, []string{"network", "rm"}},
+		{append([]string{"ps", "-aq"}, filters...), []string{"rm", "-f"}},
+		{append([]string{"volume", "ls", "-q"}, filters...), []string{"volume", "rm", "-f"}},
+		{append([]string{"network", "ls", "-q"}, filters...), []string{"network", "rm"}},
 	}
 	total := 0
 	for _, k := range kinds { // containers first: volumes and networks in use cannot be removed
