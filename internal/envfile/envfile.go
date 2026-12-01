@@ -150,11 +150,14 @@ func isRedis(image string) bool {
 	return strings.Contains(n, "redis") || strings.Contains(n, "valkey") || n == "keydb"
 }
 
-// hostOf is the address a host process uses for a published port.
+// hostOf is the address a host process uses for a published port. A port published on
+// "::" only is reached over IPv6 loopback (doctor dials the same address).
 func hostOf(r compose.PortRequest) string {
 	switch ip := r.Port.HostIP; ip {
-	case "", "0.0.0.0", "::":
+	case "", "0.0.0.0":
 		return "127.0.0.1"
+	case "::":
+		return "::1"
 	default:
 		return ip
 	}

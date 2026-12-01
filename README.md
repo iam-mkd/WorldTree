@@ -7,8 +7,8 @@
 networks, volumes, Postgres and Redis. Run two or three agents (Claude Code, Codex, Cursor) on the same
 app at once without them fighting over `5432`, sharing a database, or leaving orphaned containers behind.
 
-> **Status: pre-alpha, under active development.** `render`, `up`, `down`, `ps`, `env` and `gc` work today;
-> `doctor --prove` is being built (see [Roadmap](#roadmap)). There are no releases yet; build
+> **Status: pre-alpha, under active development.** `render`, `up`, `down`, `ps`, `env`, `gc` and
+> `doctor --prove` work today (see [Roadmap](#roadmap)). There are no releases yet; build
 > from source. Interfaces may change.
 
 ---
@@ -195,7 +195,7 @@ harmless.
 | `worldtree ps` | available | List worlds with phase, running containers, ports and dir; flags worlds whose dir is gone |
 | `worldtree env [dir]` | available | Print the world's ports, `DATABASE_URL`, `SPRING_DATASOURCE_*`, `REDIS_URL`; `--format dotenv\|sh\|powershell` |
 | `worldtree gc [--yes]` | available | List orphans (deleted dir, killed or failed first `up`, unfinished `down`, unregistered resources, stray leases); `--yes` removes them. Never touches a busy world, another registry's resources, or a world whose dir still exists and whose re-`up` failed after it was ready once |
-| `worldtree doctor --prove` | planned | Prove isolation: sentinel row/key written in world A is absent in B, ports and volumes not shared |
+| `worldtree doctor [--prove] [--json]` | available | Check the running worlds: each leased port published only by its own world and reachable; no volume or bind source mounted by two worlds (except those `render` reports as shared). `--prove` also writes a sentinel table/key into each world's Postgres and Redis and asserts no other world sees it, then removes it. Exits 1 on any failure |
 | `worldtree init` | planned | Add worktrunk `pre-start` / `pre-remove` hooks |
 
 ## Using it with worktrunk
@@ -219,7 +219,7 @@ Use `pre-start`, not `post-start`: worktrunk runs `post-*` hooks in the backgrou
 | Isolates a whole compose stack (names, ports, networks, volumes) | only with a hand-written override per repo | no | generated from any compose file |
 | Per-agent Postgres / Redis | DIY | slices Postgres/Redis/Kafka | own Postgres/Redis containers per world |
 | Cleans up after crashes or deleted worktrees | `pre-remove` only runs on `wt remove` | — | `gc` from registry + Docker labels |
-| Proves isolation | no | — | `doctor --prove` (planned) |
+| Proves isolation | no | — | `doctor --prove` |
 | Maturity | stable, widely used | alpha | pre-alpha |
 
 **Honest take:** if you only run one or two worlds on one repo, worktrunk's `hash_port` plus a 25-line
@@ -253,13 +253,16 @@ the world's directory, Postgres data (separate server), Redis data (separate ser
   `localhost:8080`) are not rewritten.
 - On macOS, `docker compose up` keeps running after `worldtree up` is killed (Linux and Windows stop it);
   run `worldtree gc --yes` again once it has finished.
+- `doctor --prove` connects with the credentials from the service's `POSTGRES_*` environment and without
+  a Redis password; a Redis with `requirepass` makes the check fail. If it is killed mid-run it can leave a
+  `worldtree_doctor_<token>` table in a world's database (the Redis key expires after 10 minutes).
 - Each world runs its own database server: memory cost scales with the number of worlds
   (idle Postgres about 50 MB). Template-DB cloning and snapshots are out of scope for the MVP.
 
 ## Roadmap
 
 The 14-day MVP plan is in [`PLAN.md`](PLAN.md), the design in [`ARCHITECTURE.md`](ARCHITECTURE.md), and
-the reasoning behind each choice in [`DECISIONS.md`](DECISIONS.md). Next: `doctor --prove`, worktrunk
+the reasoning behind each choice in [`DECISIONS.md`](DECISIONS.md). Next: worktrunk
 `init`, then v0.1.0 with Homebrew and release binaries.
 
 ## Development

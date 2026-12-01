@@ -128,3 +128,43 @@
 - `docker compose` is tied to the worldtree process (Linux `Pdeathsig`, Windows job object with
   kill-on-close): after kill -9 of worldtree, compose stopped, so it cannot recreate containers after `gc`.
   macOS has no equivalent: documented, re-run `gc` once compose is done.
+
+## 2026-12-01 — `doctor` (Day 10)
+- New dependency `github.com/jackc/pgx/v5` (MIT) for the Postgres sentinel, as planned. Redis uses a
+  100-line RESP2 client (`internal/resp`), no dependency.
+- Plain `doctor` is read-only (ports, volumes); `--prove` adds the sentinels, which write into the
+  worlds' databases. The sentinel is a table `worldtree_doctor_<token>` holding the token (another world
+  looks for that table), dropped afterwards; in Redis a key `worldtree:doctor:<token>` with a 10-minute TTL.
+- Checked worlds: this registry's, phase `ready`, dir present, at least one running container, lock
+  free. Others are listed as skipped, not failed: a stopped world is not a leak.
+- Ports: a leased port fails if no running container publishes it, if any container that is not this
+  world's publishes it (all containers on the daemon are inspected, read-only), if it is leased to another
+  world, or if a TCP connect to it fails. UDP is not probed.
+- "Already reported as shared" is matched by (compose service, mount target), not by source path:
+  `compose.Plan.Shared` lists the mounts behind the external-volume, system-bind, docker-socket,
+  shared-readonly-bind and shared-file-bind findings. Docker reports bind sources in its own form
+  (Docker Desktop rewrites Windows paths), so comparing with compose's paths would be fragile. A shared
+  source passes only if every world mounting it reported it. Not covered: `volumes_from: container:x`
+  (warned about at `up`; its mounts carry x's targets, so doctor flags them if two worlds share them).
+- Connection settings come from re-analysing the compose project plus the registry's leases (the same
+  `envfile.Build` that wrote `.worldtree/env`), not from reading that file.
+- After review (PR #10): doctor holds the world locks of the worlds it checks until sentinel cleanup and
+  re-reads registry and containers under them; a lease passes only with a publication of this world for
+  the lease's protocol, container port and host address; a shared exception must match the live mount
+  (kind, external volume name, read-only); `--prove` never connects to a world whose ports check
+  failed (its port may lead to another listener: the Postgres password); `proved` in the JSON means at
+  least one pair was compared (`prove_requested` is the flag); a miss counts only if the token is still
+  readable in its own world; every sentinel operation has its own 15 s budget; the Postgres sentinel is
+  created in one transaction. The RESP client caps reply lines at 4 KiB and bulk bodies at 64 KiB,
+  honours cancellation, and refuses further use of a connection after a failed exchange.
+- Second review: a lease's publication must come from the lease's compose service; `--prove` connects
+  only to a host:port the ports check dialled successfully; `envfile` maps a `::`-only publication to
+  `::1` (it said 127.0.0.1, which doctor did not verify). Doctor assumes a local daemon: with a remote
+  Docker context, loopback on this machine is not where the worlds' ports are (as for `up`/`env`).
+  Left as is: bind exemptions do not compare sources (Docker Desktop rewrites them); a killed doctor can
+  leave a Postgres sentinel table (README); locks are held for the whole run, which is bounded.
+- Not done: forcing TLS (`sslmode`) on the Postgres proof connection. The official image has no TLS, the
+  port is the world's own (checked first), usually on loopback, and the password is the dev password
+  that `.worldtree/env` already holds in clear.
+- Doctor lives in `internal/world` (like gc) rather than `internal/doctor`: it needs `Analyse` and the
+  docker wrapper, and the integration tests stay in one package.

@@ -70,11 +70,13 @@ func TestBuildDefaultsAndNoDatabase(t *testing.T) {
 }
 
 func TestIPv6HostIsBracketed(t *testing.T) {
-	w := springNotes()
-	w.Ports[0].Port.HostIP = "::1"
-	for _, v := range Build(w) {
-		if v.Key == "REDIS_URL" && v.Value != "redis://[::1]:21002" {
-			t.Errorf("REDIS_URL = %q", v.Value)
+	for _, ip := range []string{"::1", "::"} { // "::" only: reached over IPv6 loopback
+		w := springNotes()
+		w.Ports[0].Port.HostIP = ip
+		for _, v := range Build(w) {
+			if v.Key == "REDIS_URL" && v.Value != "redis://[::1]:21002" {
+				t.Errorf("host_ip %s: REDIS_URL = %q", ip, v.Value)
+			}
 		}
 	}
 }

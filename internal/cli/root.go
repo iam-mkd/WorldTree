@@ -22,7 +22,7 @@ func NewRootCmd() *cobra.Command {
 		SilenceUsage:  true,
 		SilenceErrors: false,
 	}
-	root.AddCommand(newVersionCmd(), newRenderCmd(), newUpCmd(), newDownCmd(), newPsCmd(), newEnvCmd(), newGCCmd())
+	root.AddCommand(newVersionCmd(), newRenderCmd(), newUpCmd(), newDownCmd(), newPsCmd(), newEnvCmd(), newGCCmd(), newDoctorCmd())
 	return root
 }
 
