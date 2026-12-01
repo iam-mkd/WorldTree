@@ -38,12 +38,15 @@ type pgSentinel struct{ c *pgx.Conn }
 
 func pgTable(token string) string { return pgx.Identifier{"worldtree_doctor_" + token}.Sanitize() }
 
+// Put creates and fills the table in one transaction: if anything fails, nothing is left.
 func (p *pgSentinel) Put(ctx context.Context, token string) error {
-	if _, err := p.c.Exec(ctx, "CREATE TABLE "+pgTable(token)+" (token text NOT NULL)"); err != nil {
+	return pgx.BeginFunc(ctx, p.c, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, "CREATE TABLE "+pgTable(token)+" (token text NOT NULL)"); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, "INSERT INTO "+pgTable(token)+" (token) VALUES ($1)", token)
 		return err
-	}
-	_, err := p.c.Exec(ctx, "INSERT INTO "+pgTable(token)+" (token) VALUES ($1)", token)
-	return err
+	})
 }
 
 func (p *pgSentinel) Has(ctx context.Context, token string) (bool, error) {

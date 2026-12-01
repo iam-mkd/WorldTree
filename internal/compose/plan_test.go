@@ -114,6 +114,12 @@ func TestSharedMountsAreThoseReportedShared(t *testing.T) {
 			t.Errorf("shared mount of service %q", m.Service)
 		}
 		got[m.Target] = m.Code
+		if wantType := map[bool]string{true: "volume", false: "bind"}[m.Code == "external-volume"]; m.Type != wantType {
+			t.Errorf("%s: type %q, want %q", m.Target, m.Type, wantType)
+		}
+		if (m.Code == "external-volume") != (m.Volume == "shared-cache") || (m.Code == "shared-readonly-bind") != m.ReadOnly {
+			t.Errorf("%s: volume %q read-only %v", m.Target, m.Volume, m.ReadOnly)
+		}
 	}
 	want := map[string]string{
 		"/cache": "external-volume", "/etc/localtime": "system-bind", "/var/run/docker.sock": "docker-socket",

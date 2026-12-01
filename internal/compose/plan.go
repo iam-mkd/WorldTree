@@ -78,9 +78,12 @@ type Options struct {
 // an external volume, a system path, the Docker socket, a read-only or a file bind.
 // `doctor` accepts these when two worlds mount the same source.
 type SharedMount struct {
-	Service string
-	Target  string // path inside the container
-	Code    string // the finding's code
+	Service  string
+	Target   string // path inside the container
+	Code     string // the finding's code
+	Type     string // "volume" or "bind": what the live mount must be
+	Volume   string // for an external volume: its Docker name, which the live mount must have
+	ReadOnly bool   // the live bind must be read-only too
 }
 
 // Plan is the analysed form of a compose project for one world.
@@ -138,7 +141,11 @@ func NewPlan(cfg *Config, opts Options) (*Plan, error) {
 	for _, name := range sortedKeys(cfg.Services) {
 		for _, m := range cfg.Services[name].Volumes {
 			if v, ok := cfg.Volumes[m.Source]; ok && m.Type == "volume" && v.External {
-				p.Shared = append(p.Shared, SharedMount{Service: name, Target: m.Target, Code: "external-volume"})
+				vname := v.Name
+				if vname == "" {
+					vname = m.Source
+				}
+				p.Shared = append(p.Shared, SharedMount{Service: name, Target: m.Target, Code: "external-volume", Type: "volume", Volume: vname})
 			}
 		}
 	}
@@ -289,7 +296,7 @@ func (p *Plan) planBind(svc string, m Mount, sp *servicePlan) {
 }
 
 func (p *Plan) share(svc string, m Mount, code string) {
-	p.Shared = append(p.Shared, SharedMount{Service: svc, Target: m.Target, Code: code})
+	p.Shared = append(p.Shared, SharedMount{Service: svc, Target: m.Target, Code: code, Type: "bind", ReadOnly: m.ReadOnly})
 }
 
 // within reports whether p is strictly inside dir. Both are compared in slash form;

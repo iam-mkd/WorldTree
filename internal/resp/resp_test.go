@@ -6,7 +6,10 @@ import (
 	"errors"
 	"io"
 	"net"
+	"strconv"
+	"strings"
 	"testing"
+	"time"
 )
 
 // serve answers each command read from the server end of a pipe with the next canned reply,
@@ -83,5 +86,59 @@ func TestDoRejectsMalformedReplies(t *testing.T) {
 		if v, err := c.Do(context.Background(), "PING"); err == nil {
 			t.Errorf("reply %q: got %v, want error", rep, v)
 		}
+	}
+}
+
+func TestDoRefusesOversizedRepliesBeforeReadingThem(t *testing.T) {
+	for _, rep := range []string{
+		"$" + strconv.Itoa(maxBulk+1) + "\r\n", // body never sent: must fail on the length alone
+		"+" + strings.Repeat("x", maxLine) + "\r\n",
+	} {
+		c, _ := serve(t, rep)
+		if _, err := c.Do(context.Background(), "GET", "k"); err == nil || !strings.Contains(err.Error(), "limit") && !strings.Contains(err.Error(), "longer than") {
+			t.Errorf("reply of %d bytes: err = %v, want size error", len(rep), err)
+		}
+	}
+}
+
+func TestConnIsUnusableAfterFailedExchange(t *testing.T) {
+	c, _ := serve(t, "+OK\n", "+OK\r\n")
+	if _, err := c.Do(context.Background(), "PING"); err == nil {
+		t.Fatal("want malformed reply error")
+	}
+	if _, err := c.Do(context.Background(), "PING"); err == nil || !strings.Contains(err.Error(), "unusable") {
+		t.Errorf("second Do after a broken exchange: %v", err)
+	}
+
+	c, _ = serve(t, "-ERR wrong\r\n", "+OK\r\n")
+	if _, err := c.Do(context.Background(), "BAD"); err == nil {
+		t.Fatal("want error reply")
+	}
+	if v, err := c.Do(context.Background(), "PING"); err != nil || v != "OK" {
+		t.Errorf("an error reply must leave the connection usable: %v, %v", v, err)
+	}
+}
+
+func TestDoHonoursCancellation(t *testing.T) {
+	client, server := net.Pipe() // the server never answers
+	t.Cleanup(func() { server.Close() })
+	go func() { _, _ = io.Copy(io.Discard, server) }()
+	c := NewConn(client)
+	defer c.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := c.Do(ctx, "SET", "k", "v"); !errors.Is(err, context.Canceled) {
+		t.Errorf("cancelled before sending: %v", err)
+	}
+
+	ctx, cancel = context.WithCancel(context.Background())
+	time.AfterFunc(50*time.Millisecond, cancel)
+	start := time.Now()
+	if _, err := c.Do(ctx, "GET", "k"); !errors.Is(err, context.Canceled) {
+		t.Errorf("cancelled while waiting for the reply: %v", err)
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Errorf("cancellation took %v", d)
 	}
 }

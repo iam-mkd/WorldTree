@@ -96,6 +96,8 @@ func printDoctor(out io.Writer, rep *world.DoctorReport) error {
 		fmt.Fprintf(out, "%d running world(s): nothing to compare\n", checked)
 	case rep.Proved:
 		fmt.Fprintf(out, "isolation proved for %d world(s)\n", checked)
+	case rep.ProveRequested:
+		fmt.Fprintf(out, "%d world(s) isolated (ports, volumes); no two of them have a Postgres or Redis to compare, so data isolation is not proved\n", checked)
 	default:
 		fmt.Fprintf(out, "%d world(s) isolated (ports, volumes); add --prove to check Postgres and Redis data\n", checked)
 	}

@@ -14,15 +14,25 @@ import (
 	"time"
 )
 
+// Limits on what the server may send: the sentinel only needs short tokens and status
+// replies, so anything larger is refused before it is read or allocated.
+const (
+	maxLine = 4096     // reply line, including CRLF (the bufio buffer size)
+	maxBulk = 64 << 10 // bulk string body
+)
+
 // Error is an error reply from the server ("-ERR ...", "-NOAUTH ...").
 type Error string
 
 func (e Error) Error() string { return "redis: " + string(e) }
 
-// Conn is one connection. It is not safe for concurrent use.
+// Conn is one connection. It is not safe for concurrent use. After a failed exchange
+// (I/O error, timeout, cancellation, malformed reply) the stream position is unknown, so
+// every later Do fails; a Redis error reply is a complete exchange and does not count.
 type Conn struct {
-	c net.Conn
-	r *bufio.Reader
+	c      net.Conn
+	r      *bufio.Reader
+	broken error
 }
 
 // Dial connects to addr (host:port).
@@ -37,15 +47,31 @@ func Dial(ctx context.Context, addr string) (*Conn, error) {
 
 // NewConn wraps an established connection.
 func NewConn(c net.Conn) *Conn {
-	return &Conn{c: c, r: bufio.NewReader(c)}
+	return &Conn{c: c, r: bufio.NewReaderSize(c, maxLine)}
 }
 
 // Close closes the connection.
 func (c *Conn) Close() error { return c.c.Close() }
 
 // Do sends one command and returns its reply: a string (simple or bulk), nil (null bulk),
-// an int64 (integer), or an Error. Array replies are not supported.
+// an int64 (integer), or an Error. Array replies are not supported. Cancelling ctx
+// interrupts the exchange; without a deadline in ctx it is bounded by 10 seconds.
 func (c *Conn) Do(ctx context.Context, args ...string) (any, error) {
+	if c.broken != nil {
+		return nil, fmt.Errorf("redis: connection unusable after an earlier failure: %w", c.broken)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	v, err := c.do(ctx, args)
+	var rerr Error
+	if err != nil && !errors.As(err, &rerr) {
+		c.broken = err
+	}
+	return v, err
+}
+
+func (c *Conn) do(ctx context.Context, args []string) (any, error) {
 	deadline, ok := ctx.Deadline()
 	if !ok {
 		deadline = time.Now().Add(10 * time.Second)
@@ -53,15 +79,24 @@ func (c *Conn) Do(ctx context.Context, args ...string) (any, error) {
 	if err := c.c.SetDeadline(deadline); err != nil {
 		return nil, err
 	}
+	stop := context.AfterFunc(ctx, func() { _ = c.c.SetDeadline(time.Unix(1, 0)) }) // unblock I/O now
+	defer stop()
 	var b strings.Builder
 	fmt.Fprintf(&b, "*%d\r\n", len(args))
 	for _, a := range args {
 		fmt.Fprintf(&b, "$%d\r\n%s\r\n", len(a), a)
 	}
-	if _, err := io.WriteString(c.c, b.String()); err != nil {
-		return nil, err
+	_, err := io.WriteString(c.c, b.String())
+	if err == nil {
+		var v any
+		if v, err = c.reply(); err == nil {
+			return v, nil
+		}
 	}
-	return c.reply()
+	if cerr := ctx.Err(); cerr != nil {
+		return nil, errors.Join(cerr, err)
+	}
+	return nil, err
 }
 
 func (c *Conn) reply() (any, error) {
@@ -85,8 +120,8 @@ func (c *Conn) reply() (any, error) {
 		return n, nil
 	case '$':
 		n, err := strconv.Atoi(body)
-		if err != nil || n < -1 || n > 512<<20 {
-			return nil, fmt.Errorf("redis: bad bulk length %q", body)
+		if err != nil || n < -1 || n > maxBulk {
+			return nil, fmt.Errorf("redis: bad or oversized bulk length %q (limit %d)", body, maxBulk)
 		}
 		if n == -1 {
 			return nil, nil
@@ -104,13 +139,17 @@ func (c *Conn) reply() (any, error) {
 	}
 }
 
+// line reads one CRLF-terminated line of at most maxLine bytes.
 func (c *Conn) line() (string, error) {
-	s, err := c.r.ReadString('\n')
+	s, err := c.r.ReadSlice('\n')
+	if errors.Is(err, bufio.ErrBufferFull) {
+		return "", fmt.Errorf("redis: reply line longer than %d bytes", maxLine)
+	}
 	if err != nil {
 		return "", err
 	}
-	if !strings.HasSuffix(s, "\r\n") {
+	if len(s) < 2 || s[len(s)-2] != '\r' {
 		return "", errors.New("redis: reply line not terminated by CRLF")
 	}
-	return s[:len(s)-2], nil
+	return string(s[:len(s)-2]), nil
 }

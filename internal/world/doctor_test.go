@@ -21,12 +21,21 @@ const doctorCfg = `{"name":"app","services":{
 "cache":{"image":"redis:7","ports":[{"target":6379,"published":"6379","protocol":"tcp"}]}},
 "volumes":{"data":{"name":"app_data"},"shared":{"name":"shared","external":true}}}`
 
-type fakeMount struct{ typ, name, dest string }
+type fakeMount struct {
+	typ, name, dest string
+	ro              bool
+}
+
+// fakePort is a publication: host port -> "<container port>/<proto>" on 0.0.0.0.
+type fakePort struct {
+	host int
+	spec string
+}
 
 type fakeContainer struct {
 	name, world, home, service string
 	running                    bool
-	ports                      []int
+	ports                      []fakePort
 	mounts                     []fakeMount
 }
 
@@ -39,11 +48,11 @@ func (c fakeContainer) inspect() map[string]any {
 	}
 	ports := map[string]any{}
 	for _, p := range c.ports {
-		ports[fmt.Sprintf("%d/tcp", p)] = []map[string]string{{"HostIp": "0.0.0.0", "HostPort": fmt.Sprint(p)}}
+		ports[p.spec] = []map[string]string{{"HostIp": "0.0.0.0", "HostPort": fmt.Sprint(p.host)}}
 	}
-	var mounts []map[string]string
+	var mounts []map[string]any
 	for _, m := range c.mounts {
-		mm := map[string]string{"Type": m.typ, "Destination": m.dest}
+		mm := map[string]any{"Type": m.typ, "Destination": m.dest, "RW": !m.ro}
 		if m.typ == "volume" {
 			mm["Name"] = m.name
 		} else {
@@ -91,10 +100,11 @@ func newDoctorFixture(t *testing.T) *doctorFixture {
 	for _, r := range []*UpResult{f.a, f.b} {
 		f.containers = append(f.containers,
 			fakeContainer{name: r.Project + "-db-1", world: r.ID, home: u.Reg.Owner(), service: "db", running: true,
-				ports: []int{f.port(r, "db")}, mounts: []fakeMount{
-					{"volume", r.Project + "_data", "/var/lib/postgresql/data"}, {"volume", "shared", "/shared"}}},
+				ports: []fakePort{{f.port(r, "db"), "5432/tcp"}}, mounts: []fakeMount{
+					{typ: "volume", name: r.Project + "_data", dest: "/var/lib/postgresql/data"},
+					{typ: "volume", name: "shared", dest: "/shared"}}},
 			fakeContainer{name: r.Project + "-cache-1", world: r.ID, home: u.Reg.Owner(), service: "cache", running: true,
-				ports: []int{f.port(r, "cache")}})
+				ports: []fakePort{{f.port(r, "cache"), "6379/tcp"}}})
 	}
 	f.d = &Doctor{
 		Reg:  u.Reg,
@@ -189,7 +199,7 @@ func TestDoctorPassesOnIsolatedWorlds(t *testing.T) {
 		"postgres " + x + " " + y + " true",
 		"redis " + x + " " + y + " true",
 	}, "\n")
-	if got := f.checks(rep); got != want || !rep.OK || !rep.Proved {
+	if got := f.checks(rep); got != want || !rep.OK || !rep.Proved || !rep.ProveRequested {
 		t.Fatalf("checks:\n%s\nwant:\n%s\n(ok=%v)", got, want, rep.OK)
 	}
 	if d := f.detail(rep, CheckVolumes); !strings.Contains(d, "reported as shared: volume shared") {
@@ -208,7 +218,7 @@ func TestDoctorPassesOnIsolatedWorlds(t *testing.T) {
 func TestDoctorFailsOnDeliberatelySharedVolume(t *testing.T) {
 	f := newDoctorFixture(t)
 	f.containers = append(f.containers, fakeContainer{name: "intruder", world: f.b.ID, home: f.reg.Owner(), running: true,
-		mounts: []fakeMount{{"volume", f.a.Project + "_data", "/steal"}}})
+		mounts: []fakeMount{{typ: "volume", name: f.a.Project + "_data", dest: "/steal"}}})
 	rep := f.run(t)
 	if rep.OK {
 		t.Fatal("doctor passed with world A's database volume mounted by world B")
@@ -225,7 +235,7 @@ func TestDoctorFailsOnDeliberatelySharedVolume(t *testing.T) {
 func TestDoctorFailsOnSharedBindNotReported(t *testing.T) {
 	f := newDoctorFixture(t)
 	for i := range f.containers {
-		f.containers[i].mounts = append(f.containers[i].mounts, fakeMount{"bind", "/srv/uploads", "/uploads"})
+		f.containers[i].mounts = append(f.containers[i].mounts, fakeMount{typ: "bind", name: "/srv/uploads", dest: "/uploads"})
 	}
 	if f.run(t).OK {
 		t.Fatal("doctor passed with a writable bind mounted by both worlds")
@@ -235,12 +245,98 @@ func TestDoctorFailsOnSharedBindNotReported(t *testing.T) {
 func TestDoctorFailsOnPortOfAnotherContainer(t *testing.T) {
 	f := newDoctorFixture(t)
 	pa := f.port(f.a, "db")
-	f.containers = append(f.containers, fakeContainer{name: "squatter", running: true, ports: []int{pa}})
+	f.containers = append(f.containers, fakeContainer{name: "squatter", running: true, ports: []fakePort{{pa, "80/tcp"}}})
 	rep := f.run(t)
-	failed := rep.Failed()
-	if len(failed) != 1 || failed[0].Check != CheckPorts || failed[0].World != f.a.ID ||
-		!strings.Contains(failed[0].Detail, "squatter (not a world)") {
-		t.Fatalf("want world A's ports check to name the squatter, got %+v", failed)
+	var got []string
+	for _, c := range rep.Failed() {
+		if c.World != f.a.ID {
+			t.Errorf("unexpected failure of another world: %+v", c)
+		}
+		got = append(got, c.Check+": "+c.Detail)
+	}
+	all := strings.Join(got, "\n")
+	if len(got) != 3 || !strings.Contains(all, "ports: port "+fmt.Sprint(pa)) || !strings.Contains(all, "squatter (not a world)") ||
+		!strings.Contains(all, "postgres: not run") || !strings.Contains(all, "redis: not run") {
+		t.Fatalf("want A's ports check to name the squatter and A's proofs not run, got:\n%s", all)
+	}
+	for u := range f.stores {
+		if strings.Contains(u, fmt.Sprint(pa)) {
+			t.Errorf("doctor connected to the squatter's port: %s", u)
+		}
+	}
+	if rep.Proved {
+		t.Error("proved must be false when no pair was compared")
+	}
+}
+
+func TestDoctorRequiresPublicationOfTheLeasedProtocol(t *testing.T) {
+	f := newDoctorFixture(t)
+	f.containers[1].ports[0].spec = "6379/udp" // world A's cache publishes its port, but for UDP
+	failed := f.run(t).Failed()
+	if len(failed) == 0 || failed[0].Check != CheckPorts || !strings.Contains(failed[0].Detail, "for 6379/tcp") {
+		t.Fatalf("want A's ports check to fail on the protocol, got %+v", failed)
+	}
+}
+
+func TestDoctorSharedExceptionMustMatchTheLiveMount(t *testing.T) {
+	f := newDoctorFixture(t)
+	for i := range f.containers {
+		for j, m := range f.containers[i].mounts {
+			if m.dest == "/shared" { // reported as an external volume, but running as a writable bind
+				f.containers[i].mounts[j] = fakeMount{typ: "bind", name: "/srv/shared", dest: "/shared"}
+			}
+		}
+	}
+	failed := f.run(t).Failed()
+	if len(failed) != 1 || failed[0].Check != CheckVolumes || !strings.Contains(failed[0].Detail, "bind /srv/shared") {
+		t.Fatalf("want the volumes check to fail on the bind, got %+v", failed)
+	}
+}
+
+func TestDoctorSkipsBusyWorld(t *testing.T) {
+	f := newDoctorFixture(t)
+	unlock, err := f.reg.LockWorld(f.a.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	rep := f.run(t)
+	if !rep.OK || rep.Proved || !rep.ProveRequested {
+		t.Errorf("ok=%v proved=%v requested=%v; want ok, not proved (one world left), requested", rep.OK, rep.Proved, rep.ProveRequested)
+	}
+	for _, w := range rep.Worlds {
+		if w.ID == f.a.ID && !strings.Contains(w.Skipped, "running") {
+			t.Errorf("busy world skipped = %q", w.Skipped)
+		}
+	}
+}
+
+// expiring forgets its tokens after the first read, like a Redis key whose TTL ran out.
+type expiring struct {
+	fakeSentinel
+	reads *int
+}
+
+func (e expiring) Has(ctx context.Context, t string) (bool, error) {
+	if *e.reads++; *e.reads > 1 {
+		clear(e.st.tokens)
+	}
+	return e.fakeSentinel.Has(ctx, t)
+}
+
+func TestDoctorDoesNotCountAMissAfterTheSentinelExpired(t *testing.T) {
+	f := newDoctorFixture(t)
+	open := f.d.Open
+	f.d.Open = func(ctx context.Context, kind, url string) (Sentinel, error) {
+		s, err := open(ctx, kind, url)
+		if kind == CheckRedis && err == nil {
+			return expiring{s.(fakeSentinel), new(int)}, nil
+		}
+		return s, err
+	}
+	failed := f.run(t).Failed()
+	if len(failed) != 1 || failed[0].Check != CheckRedis || !strings.Contains(failed[0].Detail, "not verified") {
+		t.Fatalf("want the Redis pair not verified, got %+v", failed)
 	}
 }
 
@@ -256,7 +352,7 @@ func TestDoctorFailsOnUnpublishedOrUnreachablePort(t *testing.T) {
 		}
 	}
 	all := strings.Join(details, "\n")
-	if len(details) != 2 || !strings.Contains(all, "not published by any running container") ||
+	if len(details) != 2 || !strings.Contains(all, "not published by a running container of this world") ||
 		!strings.Contains(all, "not reachable") {
 		t.Fatalf("port failures:\n%s", all)
 	}
@@ -310,17 +406,29 @@ func TestDoctorSkipsWorldsThatAreNotRunning(t *testing.T) {
 	}
 }
 
-func TestLeaseAddr(t *testing.T) {
+func TestLeaseParsing(t *testing.T) {
 	for key, want := range map[string]string{
 		"db//5432/tcp":          "tcp 127.0.0.1:21000",
 		"db/0.0.0.0/5432/tcp#2": "tcp 127.0.0.1:21000",
+		"db/::/5432/tcp":        "tcp [::1]:21000",
 		"db/127.0.0.2/5432/tcp": "tcp 127.0.0.2:21000",
 		"dns/::1/53/udp":        "udp [::1]:21000",
-		"not-a-key":             " ",
 	} {
-		proto, addr := leaseAddr(key, 21000)
-		if got := proto + " " + addr; got != want {
-			t.Errorf("leaseAddr(%q) = %q, want %q", key, got, want)
+		l, ok := parseLease(key)
+		if got := l.proto + " " + l.dialAddr(21000); !ok || got != want {
+			t.Errorf("parseLease(%q) = %q, %v; want %q", key, got, ok, want)
+		}
+	}
+	if _, ok := parseLease("not-a-key"); ok {
+		t.Error("parseLease accepted a malformed key")
+	}
+	l, _ := parseLease("db/127.0.0.1/5432/tcp")
+	for _, c := range []struct {
+		ip, spec string
+		want     bool
+	}{{"127.0.0.1", "5432/tcp", true}, {"0.0.0.0", "5432/tcp", false}, {"127.0.0.1", "5432/udp", false}, {"127.0.0.1", "80/tcp", false}} {
+		if got := l.matches(c.ip, c.spec); got != c.want {
+			t.Errorf("matches(%s, %s) = %v", c.ip, c.spec, got)
 		}
 	}
 }

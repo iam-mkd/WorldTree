@@ -148,5 +148,17 @@
   (warned about at `up`; its mounts carry x's targets, so doctor flags them if two worlds share them).
 - Connection settings come from re-analysing the compose project plus the registry's leases (the same
   `envfile.Build` that wrote `.worldtree/env`), not from reading that file.
+- After review (PR #10): doctor holds the world locks of the worlds it checks until sentinel cleanup and
+  re-reads registry and containers under them; a lease passes only with a publication of this world for
+  the lease's protocol, container port and host address; a shared exception must match the live mount
+  (kind, external volume name, read-only); `--prove` never connects to a world whose ports check
+  failed (its port may lead to another listener: the Postgres password); `proved` in the JSON means at
+  least one pair was compared (`prove_requested` is the flag); a miss counts only if the token is still
+  readable in its own world; every sentinel operation has its own 15 s budget; the Postgres sentinel is
+  created in one transaction. The RESP client caps reply lines at 4 KiB and bulk bodies at 64 KiB,
+  honours cancellation, and refuses further use of a connection after a failed exchange.
+- Not done: forcing TLS (`sslmode`) on the Postgres proof connection. The official image has no TLS, the
+  port is the world's own (checked first), usually on loopback, and the password is the dev password
+  that `.worldtree/env` already holds in clear.
 - Doctor lives in `internal/world` (like gc) rather than `internal/doctor`: it needs `Analyse` and the
   docker wrapper, and the integration tests stay in one package.
