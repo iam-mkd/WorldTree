@@ -302,3 +302,32 @@ func TestGCKeepsWorldWhoseReUpFailed(t *testing.T) {
 		t.Errorf("orphans = %+v, want none", scan.Orphans)
 	}
 }
+
+// TestGCCollectSweepOfRegisteredWorldKeepsOtherRegistries: the sweep of a registered orphan
+// removes its own and unlabelled (pre-label) resources, never one labelled with another home.
+func TestGCCollectSweepOfRegisteredWorldKeepsOtherRegistries(t *testing.T) {
+	u, _ := newTestUpper(t, colliding)
+	dir := projectDir(t, "docker-compose.yml")
+	up, err := u.Up(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	d, _, fq := newTestDowner(u.Reg)
+	// Listed by the sweep only, i.e. c9 appeared after Collect's ownership check.
+	fq.answers["ps -a label=dev.worldtree.world="+up.ID] = "c1\t" + u.Reg.Dir() + "\nc2\t\nc9\t" + t.TempDir() + "\n"
+	if _, err := d.Collect(context.Background(), Orphan{ID: up.ID, Reason: ReasonDirGone}); err != nil {
+		t.Fatal(err)
+	}
+	var removed []string
+	for _, c := range fq.calls {
+		if strings.HasPrefix(c, "rm -f ") {
+			removed = append(removed, c)
+		}
+	}
+	if strings.Join(removed, ";") != "rm -f c1 c2" {
+		t.Errorf("removed %v, want [rm -f c1 c2]", removed)
+	}
+}
