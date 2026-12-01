@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"net/url"
 	"sort"
 	"strconv"
 	"strings"
@@ -148,6 +149,9 @@ type liveWorld struct {
 	leases map[string]int
 	env    map[string]string
 	portOK bool // its ports check passed: its published ports really lead to its own containers
+	// verified are the host:port addresses the ports check dialled successfully; --prove
+	// connects only to these.
+	verified map[string]bool
 }
 
 // reports says whether the world's compose analysis reported the live mount m of service
@@ -292,9 +296,10 @@ func (d *Doctor) containers(ctx context.Context) ([]container, error) {
 
 // lease is a lease key (compose.PortRequest.Key: service/host_ip/target/proto[#n]) taken apart.
 type lease struct {
-	hostIP string // "" for every address
-	target string // container port
-	proto  string
+	service string
+	hostIP  string // "" for every address
+	target  string // container port
+	proto   string
 }
 
 func parseLease(key string) (lease, bool) {
@@ -303,10 +308,11 @@ func parseLease(key string) (lease, bool) {
 		return lease{}, false
 	}
 	proto, _, _ := strings.Cut(f[3], "#")
-	return lease{hostIP: f[1], target: f[2], proto: proto}, true
+	return lease{service: f[0], hostIP: f[1], target: f[2], proto: proto}, true
 }
 
-// dialAddr is the address a client on this machine connects to for the lease's host port.
+// dialAddr is the address a client on this machine connects to for the lease's host port;
+// the same one envfile puts into DATABASE_URL and REDIS_URL.
 func (l lease) dialAddr(port int) string {
 	host := l.hostIP
 	switch host {
@@ -318,11 +324,11 @@ func (l lease) dialAddr(port int) string {
 	return net.JoinHostPort(host, strconv.Itoa(port))
 }
 
-// matches reports whether a publication (host address, "<container port>/<proto>") is this
-// lease's.
-func (l lease) matches(hostIP, portProto string) bool {
+// matches reports whether a publication (compose service, host address, "<container
+// port>/<proto>") is this lease's.
+func (l lease) matches(service, hostIP, portProto string) bool {
 	target, proto, _ := strings.Cut(portProto, "/")
-	return target == l.target && proto == l.proto && (l.hostIP == "" || l.hostIP == hostIP)
+	return service == l.service && target == l.target && proto == l.proto && (l.hostIP == "" || l.hostIP == hostIP)
 }
 
 type publication struct {
@@ -378,13 +384,13 @@ func (d *Doctor) checkPorts(ctx context.Context, live []*liveWorld, cs []contain
 						foreign[p.c] = true
 						probs = append(probs, fmt.Sprintf("port %d (%s) is also published by %s", port, key, p.c.describe(owner)))
 					}
-				case l.matches(p.hostIP, p.portProto):
+				case l.matches(p.c.Config.Labels["com.docker.compose.service"], p.hostIP, p.portProto):
 					own = true
 				}
 			}
 			if !own {
-				probs = append(probs, fmt.Sprintf("port %d (%s) is not published by a running container of this world for %s/%s",
-					port, key, l.target, l.proto))
+				probs = append(probs, fmt.Sprintf("port %d (%s) is not published by service %s of this world for %s/%s",
+					port, key, l.service, l.target, l.proto))
 				continue
 			}
 			if len(foreign) == 0 && l.proto == "tcp" {
@@ -396,6 +402,10 @@ func (d *Doctor) checkPorts(ctx context.Context, live []*liveWorld, cs []contain
 					probs = append(probs, fmt.Sprintf("port %d (%s) is not reachable on %s: %v", port, key, addr, err))
 				} else {
 					conn.Close()
+					if lw.verified == nil {
+						lw.verified = map[string]bool{}
+					}
+					lw.verified[addr] = true
 				}
 			}
 		}
@@ -516,6 +526,10 @@ func (d *Doctor) prove(ctx context.Context, kind, urlVar string, live []*liveWor
 		if !lw.portOK {
 			// Its port may lead to someone else's listener: never send it credentials or data.
 			fail(lw.ID, "not run: the ports check of this world failed")
+			continue
+		}
+		if pu, err := url.Parse(u); err != nil || !lw.verified[pu.Host] {
+			fail(lw.ID, "not run: its "+urlVar+" endpoint was not verified by the ports check")
 			continue
 		}
 		octx, cancel := op()

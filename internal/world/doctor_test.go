@@ -352,7 +352,7 @@ func TestDoctorFailsOnUnpublishedOrUnreachablePort(t *testing.T) {
 		}
 	}
 	all := strings.Join(details, "\n")
-	if len(details) != 2 || !strings.Contains(all, "not published by a running container of this world") ||
+	if len(details) != 2 || !strings.Contains(all, "not published by service cache of this world") ||
 		!strings.Contains(all, "not reachable") {
 		t.Fatalf("port failures:\n%s", all)
 	}
@@ -424,11 +424,48 @@ func TestLeaseParsing(t *testing.T) {
 	}
 	l, _ := parseLease("db/127.0.0.1/5432/tcp")
 	for _, c := range []struct {
-		ip, spec string
-		want     bool
-	}{{"127.0.0.1", "5432/tcp", true}, {"0.0.0.0", "5432/tcp", false}, {"127.0.0.1", "5432/udp", false}, {"127.0.0.1", "80/tcp", false}} {
-		if got := l.matches(c.ip, c.spec); got != c.want {
-			t.Errorf("matches(%s, %s) = %v", c.ip, c.spec, got)
+		svc, ip, spec string
+		want          bool
+	}{
+		{"db", "127.0.0.1", "5432/tcp", true}, {"db", "0.0.0.0", "5432/tcp", false},
+		{"db", "127.0.0.1", "5432/udp", false}, {"db", "127.0.0.1", "80/tcp", false},
+		{"cache", "127.0.0.1", "5432/tcp", false},
+	} {
+		if got := l.matches(c.svc, c.ip, c.spec); got != c.want {
+			t.Errorf("matches(%s, %s, %s) = %v", c.svc, c.ip, c.spec, got)
 		}
+	}
+}
+
+func TestDoctorRequiresPublicationByTheLeasedService(t *testing.T) {
+	f := newDoctorFixture(t)
+	f.containers[0].service, f.containers[1].service = "cache", "db" // A's ports published by the wrong services
+	rep := f.run(t)
+	var ports, proofs int
+	for _, c := range rep.Failed() {
+		switch {
+		case c.Check == CheckPorts && c.World == f.a.ID && strings.Contains(c.Detail, "not published by service"):
+			ports++
+		case strings.Contains(c.Detail, "not run"):
+			proofs++
+		}
+	}
+	if ports != 1 || proofs != 2 {
+		t.Fatalf("want A's ports check failed and both proofs not run, got %+v", rep.Failed())
+	}
+}
+
+func TestDoctorProvesOnlyAtTheVerifiedEndpoint(t *testing.T) {
+	opened := 0
+	d := &Doctor{Open: func(context.Context, string, string) (Sentinel, error) {
+		opened++
+		return fakeSentinel{&fakeStore{tokens: map[string]bool{}}}, nil
+	}}
+	lw := &liveWorld{World: &registry.World{ID: "w1"}, portOK: true,
+		env:      map[string]string{"REDIS_URL": "redis://127.0.0.1:21001"},
+		verified: map[string]bool{"[::1]:21001": true}} // its ports check dialled another address
+	checks, pairs := d.prove(context.Background(), CheckRedis, "REDIS_URL", []*liveWorld{lw})
+	if opened != 0 || pairs != 0 || len(checks) != 1 || !strings.Contains(checks[0].Detail, "not verified by the ports check") {
+		t.Fatalf("opened %d, checks %+v; want no connection to an unverified endpoint", opened, checks)
 	}
 }

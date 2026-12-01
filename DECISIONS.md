@@ -157,6 +157,12 @@
   readable in its own world; every sentinel operation has its own 15 s budget; the Postgres sentinel is
   created in one transaction. The RESP client caps reply lines at 4 KiB and bulk bodies at 64 KiB,
   honours cancellation, and refuses further use of a connection after a failed exchange.
+- Second review: a lease's publication must come from the lease's compose service; `--prove` connects
+  only to a host:port the ports check dialled successfully; `envfile` maps a `::`-only publication to
+  `::1` (it said 127.0.0.1, which doctor did not verify). Doctor assumes a local daemon: with a remote
+  Docker context, loopback on this machine is not where the worlds' ports are (as for `up`/`env`).
+  Left as is: bind exemptions do not compare sources (Docker Desktop rewrites them); a killed doctor can
+  leave a Postgres sentinel table (README); locks are held for the whole run, which is bounded.
 - Not done: forcing TLS (`sslmode`) on the Postgres proof connection. The official image has no TLS, the
   port is the world's own (checked first), usually on loopback, and the password is the dev password
   that `.worldtree/env` already holds in clear.
