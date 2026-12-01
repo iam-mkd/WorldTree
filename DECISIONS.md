@@ -117,7 +117,9 @@
   another registry's resource; resources with no home label count as a registered world's own (they
   predate the label). Left open: `compose down -p` of a registered orphan goes by project name, so an `up`
   of the same dir under a second registry starting in the same instant could lose resources. Same dir
-  under two registries is unsupported; gc skips it whenever it can see it.
+  under two registries is unsupported and enforced: `up` refuses a dir whose world has resources labelled
+  by another registry, and gc skips it whenever it can see it. What is left is two *first* `up`s of one
+  dir under two registries at the same instant (no shared lock, by design).
 - A registry record from before `ReadyAt` with phase `ready` gets `ReadyAt = UpdatedAt` on its next `Put`.
 - Windows: worldtree puts itself into the kill-on-close job, so docker and compose inherit it at creation
   (assigning each child after `Start` left a window in which the compose plugin could escape).

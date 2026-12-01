@@ -142,6 +142,30 @@ func (u *Upper) ownPorts(ctx context.Context, id string) (map[int]bool, error) {
 	return own, nil
 }
 
+// refuseForeign fails if Docker holds resources of world id made by another registry
+// (dev.worldtree.home of another owner). Unlabelled ones predate the label and are accepted.
+func (u *Upper) refuseForeign(ctx context.Context, id string) error {
+	format := `{{.Label "` + compose.LabelHome + `"}}`
+	filter := "label=" + compose.LabelWorld + "=" + id
+	for _, list := range [][]string{
+		{"ps", "-a", "--filter", filter, "--format", format},
+		{"volume", "ls", "--filter", filter, "--format", format},
+		{"network", "ls", "--filter", filter, "--format", format},
+	} {
+		out, err := u.Query(ctx, list...)
+		if err != nil {
+			return fmt.Errorf("checking for another registry's world %s: %w", id, err)
+		}
+		for _, h := range strings.Split(string(out), "\n") {
+			if h = strings.TrimSpace(h); h != "" && h != u.Reg.Owner() {
+				return fmt.Errorf("this dir's world %s belongs to another worldtree registry (%s); use that "+
+					"WORLDTREE_HOME, or remove it there with `worldtree down` first", id, registry.OwnerDir(h))
+			}
+		}
+	}
+	return nil
+}
+
 // UpResult describes a world after a successful `up`.
 type UpResult struct {
 	*Analysis
@@ -169,6 +193,11 @@ func (u *Upper) Up(ctx context.Context, absDir string) (*UpResult, error) {
 	}
 	defer unlock()
 	if err := ensureNoCleanup(ctx, u.Query, ID(absDir)); err != nil {
+		return nil, err
+	}
+	// One dir, one registry: two registries on one daemon would share the compose project, and
+	// one's `down` or `gc` could remove the other's resources.
+	if err := u.refuseForeign(ctx, ID(absDir)); err != nil {
 		return nil, err
 	}
 
