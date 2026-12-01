@@ -11,6 +11,7 @@ package world
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -554,4 +555,70 @@ func TestIntegrationGCAfterWorldDirDeleted(t *testing.T) {
 		t.Fatalf("gc --yes did not remove the world of the deleted dir:\n%s", out)
 	}
 	h.assertGone(res.ID)
+}
+
+// doctorJSON runs `worldtree doctor --prove --json` against the harness registry and returns
+// its report and whether it exited 0.
+func (h *harness) doctorJSON(bin string) (*DoctorReport, bool) {
+	h.t.Helper()
+	cmd := exec.Command(bin, "doctor", "--prove", "--json")
+	cmd.Env = append(os.Environ(), "WORLDTREE_HOME="+h.reg.Dir())
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	err := cmd.Run()
+	var exit *exec.ExitError
+	if err != nil && !errors.As(err, &exit) {
+		h.t.Fatalf("doctor: %v", err)
+	}
+	var rep DoctorReport
+	if jerr := json.Unmarshal(stdout.Bytes(), &rep); jerr != nil {
+		h.t.Fatalf("doctor output is not JSON: %v\n%s\n%s", jerr, stdout.String(), stderr.String())
+	}
+	h.t.Logf("doctor (exit ok=%v):\n%s%s", err == nil, stdout.String(), stderr.String())
+	return &rep, err == nil
+}
+
+// TestIntegrationDoctorProvesIsolation is the Day 10 acceptance test: `doctor --prove` passes
+// on two worlds of the Spring sample (ports, volumes, Postgres and Redis sentinels), and fails,
+// exiting 1, once a container of world B mounts world A's database volume.
+func TestIntegrationDoctorProvesIsolation(t *testing.T) {
+	h := newHarness(t)
+	bin := buildWorldtree(t)
+	root := t.TempDir()
+	dirA, dirB := filepath.Join(root, "doctor-a"), filepath.Join(root, "doctor-b")
+	copyDir(t, filepath.Join("..", "..", "testdata", "compose", "spring-notes"), dirA)
+	copyDir(t, filepath.Join("..", "..", "testdata", "compose", "spring-notes"), dirB)
+	a := h.up(dirA)
+	b := h.up(dirB)
+
+	rep, ok := h.doctorJSON(bin)
+	if !ok || !rep.OK || !rep.Proved {
+		t.Fatalf("doctor --prove failed on two isolated worlds: %+v", rep.Failed())
+	}
+	got := map[string]int{}
+	for _, c := range rep.Checks {
+		got[c.Check]++
+	}
+	if want := map[string]int{CheckPorts: 2, CheckVolumes: 1, CheckPostgres: 1, CheckRedis: 1}; fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("checks = %v, want %v", got, want)
+	}
+
+	// Deliberately share world A's database volume with world B. Removed before the worlds
+	// (cleanups run last-in first-out), so their `down` can remove the volume.
+	intruder := "worldtree-doctor-intruder-" + b.ID
+	t.Cleanup(func() { _, _ = queryDocker(context.Background(), "rm", "-f", intruder) })
+	if _, err := queryDocker(context.Background(), "run", "-d", "--name", intruder,
+		"--label", compose.LabelWorld+"="+b.ID, "--label", compose.LabelHome+"="+h.reg.Owner(),
+		"-v", a.Project+"_pgdata:/steal", CleanupImage, "sleep", "600"); err != nil {
+		t.Fatal(err)
+	}
+	rep, ok = h.doctorJSON(bin)
+	if ok || rep.OK {
+		t.Fatal("doctor --prove passed with world A's database volume mounted by world B")
+	}
+	failed := rep.Failed()
+	if len(failed) != 1 || failed[0].Check != CheckVolumes ||
+		!strings.Contains(failed[0].Detail, "volume "+a.Project+"_pgdata") || !strings.Contains(failed[0].Detail, intruder) {
+		t.Errorf("want only the volumes check to fail, naming the volume and %s: %+v", intruder, failed)
+	}
 }

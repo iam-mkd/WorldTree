@@ -1,0 +1,491 @@
+package world
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"net"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/iam-mkd/WorldTree/internal/compose"
+	"github.com/iam-mkd/WorldTree/internal/envfile"
+	"github.com/iam-mkd/WorldTree/internal/registry"
+)
+
+// Checks of `doctor`.
+const (
+	CheckCompose  = "compose"  // the world's compose project could not be analysed
+	CheckPorts    = "ports"    // per world: leased ports published only by its own containers, reachable
+	CheckVolumes  = "volumes"  // per pair: no volume or bind source mounted by both, unless reported shared
+	CheckPostgres = "postgres" // per pair: a sentinel written in one is absent in the other
+	CheckRedis    = "redis"    // same, for Redis
+)
+
+// Sentinel is a world's database or cache, as `doctor --prove` uses it: write a random token,
+// look for a token, remove it.
+type Sentinel interface {
+	Put(ctx context.Context, token string) error
+	Has(ctx context.Context, token string) (bool, error)
+	Drop(ctx context.Context, token string) error
+	Close() error
+}
+
+// Doctor checks that the live worlds of a registry are isolated from each other. Query, Load,
+// Dial and Open are its only ways out, so tests can replace them.
+type Doctor struct {
+	Reg   *registry.Registry
+	Load  Loader
+	Query func(ctx context.Context, args ...string) ([]byte, error)
+	// Dial checks that a leased TCP port is reachable.
+	Dial func(ctx context.Context, network, addr string) (net.Conn, error)
+	// Open connects to a world's Postgres (CheckPostgres) or Redis (CheckRedis) at url.
+	Open func(ctx context.Context, kind, url string) (Sentinel, error)
+}
+
+// NewDoctor returns a Doctor wired to the real registry, docker CLI, Postgres and Redis.
+func NewDoctor(reg *registry.Registry) *Doctor {
+	var d net.Dialer
+	return &Doctor{Reg: reg, Load: compose.LoadConfig, Query: queryDocker, Dial: d.DialContext, Open: openSentinel}
+}
+
+// DoctorWorld is a registered world and whether `doctor` checked it.
+type DoctorWorld struct {
+	ID      string `json:"id"`
+	Dir     string `json:"dir"`
+	Project string `json:"project"`
+	Skipped string `json:"skipped,omitempty"` // why it was not checked; "" if it was
+}
+
+// Check is one result. Other is the second world of a pairwise check.
+type Check struct {
+	Check  string `json:"check"`
+	World  string `json:"world"`
+	Other  string `json:"other,omitempty"`
+	OK     bool   `json:"ok"`
+	Detail string `json:"detail"`
+}
+
+// DoctorReport is what `doctor` found. OK is false if any check failed.
+type DoctorReport struct {
+	OK     bool          `json:"ok"`
+	Proved bool          `json:"proved"` // Postgres and Redis sentinels were written (--prove)
+	Worlds []DoctorWorld `json:"worlds"`
+	Checks []Check       `json:"checks"`
+}
+
+// Failed returns the failed checks.
+func (r *DoctorReport) Failed() []Check {
+	var out []Check
+	for _, c := range r.Checks {
+		if !c.OK {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// container is the part of `docker inspect` that doctor reads.
+type container struct {
+	Name  string `json:"Name"`
+	State struct {
+		Running bool `json:"Running"`
+	} `json:"State"`
+	Config struct {
+		Labels map[string]string `json:"Labels"`
+	} `json:"Config"`
+	Mounts []struct {
+		Type        string `json:"Type"`
+		Name        string `json:"Name"`
+		Source      string `json:"Source"`
+		Destination string `json:"Destination"`
+	} `json:"Mounts"`
+	NetworkSettings struct {
+		Ports map[string][]struct {
+			HostPort string `json:"HostPort"`
+		} `json:"Ports"`
+	} `json:"NetworkSettings"`
+}
+
+func (c *container) world() string { return c.Config.Labels[compose.LabelWorld] }
+
+// of reports whether c belongs to world id of registry owner. Containers without a home
+// label predate it and count as the registry's own (as in gc).
+func (c *container) of(id, owner string) bool {
+	h := c.Config.Labels[compose.LabelHome]
+	return c.world() == id && (h == owner || h == "")
+}
+
+func (c *container) describe(owner string) string {
+	name := strings.TrimPrefix(c.Name, "/")
+	switch h := c.Config.Labels[compose.LabelHome]; {
+	case c.world() == "":
+		return "container " + name + " (not a world)"
+	case h != owner && h != "":
+		return fmt.Sprintf("container %s (world %s of registry %s)", name, c.world(), registry.OwnerDir(h))
+	default:
+		return fmt.Sprintf("container %s (world %s)", name, c.world())
+	}
+}
+
+type liveWorld struct {
+	*registry.World
+	a      *Analysis
+	leases map[string]int
+	env    map[string]string
+}
+
+// reports says whether the world's compose analysis reported the mount at target of service
+// svc as shared by every world (compose.Plan.Shared).
+func (lw *liveWorld) reports(svc, target string) bool {
+	for _, m := range lw.a.Plan.Shared {
+		if m.Service == svc && m.Target == target {
+			return true
+		}
+	}
+	return false
+}
+
+// Run checks every registered world that is ready, has running containers and is not busy:
+//
+//   - ports: each leased port is published by running containers of this world only, by no
+//     other world or program, is leased to no other world, and accepts TCP connections
+//   - volumes: no named volume or bind source is mounted by containers of two worlds, except
+//     mounts that both worlds' compose analysis reported as shared (external volumes,
+//     system paths, read-only and file binds)
+//
+// With prove it also writes a random token into each world's Postgres (a table) and Redis
+// (a key, expiring after 10 minutes), asserts that no other world can see it, and removes it.
+func (d *Doctor) Run(ctx context.Context, prove bool) (*DoctorReport, error) {
+	st, err := d.Reg.Load()
+	if err != nil {
+		return nil, err
+	}
+	cs, err := d.containers(ctx)
+	if err != nil {
+		return nil, err
+	}
+	owner := d.Reg.Owner()
+	rep := &DoctorReport{Proved: prove}
+	ws := make([]*registry.World, 0, len(st.Worlds))
+	for _, w := range st.Worlds {
+		ws = append(ws, w)
+	}
+	sort.Slice(ws, func(i, j int) bool { return ws[i].Dir < ws[j].Dir })
+	var live []*liveWorld
+	for _, w := range ws {
+		dw := DoctorWorld{ID: w.ID, Dir: w.Dir, Project: w.Project}
+		running := 0
+		for _, c := range cs {
+			if c.of(w.ID, owner) && c.State.Running {
+				running++
+			}
+		}
+		switch {
+		case w.Phase != registry.Ready:
+			dw.Skipped = "phase " + string(w.Phase)
+		case !exists(w.Dir):
+			dw.Skipped = "its directory is gone"
+		case running == 0:
+			dw.Skipped = "no running containers"
+		case !d.lockFree(w.ID):
+			dw.Skipped = "an `up` or `down` of it is running"
+		}
+		if dw.Skipped == "" {
+			a, err := Analyse(ctx, w.Dir, owner, d.Load)
+			if err != nil {
+				rep.Checks = append(rep.Checks, Check{Check: CheckCompose, World: w.ID, Detail: err.Error()})
+				dw.Skipped = "its compose project could not be analysed"
+			} else {
+				leases := st.LeasesOf(w.ID)
+				env := map[string]string{}
+				for _, v := range envfile.Build(envfile.World{ID: w.ID, Project: w.Project, Config: a.Config, Ports: a.Plan.Ports, Leases: leases}) {
+					env[v.Key] = v.Value
+				}
+				live = append(live, &liveWorld{World: w, a: a, leases: leases, env: env})
+			}
+		}
+		rep.Worlds = append(rep.Worlds, dw)
+	}
+
+	rep.Checks = append(rep.Checks, d.checkPorts(ctx, live, cs, st, owner)...)
+	rep.Checks = append(rep.Checks, checkVolumes(live, cs, owner)...)
+	if prove {
+		rep.Checks = append(rep.Checks, d.prove(ctx, CheckPostgres, "DATABASE_URL", live)...)
+		rep.Checks = append(rep.Checks, d.prove(ctx, CheckRedis, "REDIS_URL", live)...)
+	}
+	rep.OK = len(rep.Failed()) == 0
+	return rep, nil
+}
+
+func (d *Doctor) lockFree(id string) bool {
+	unlock, err := d.Reg.LockWorld(id, 0)
+	if err != nil {
+		return false
+	}
+	unlock()
+	return true
+}
+
+// containers inspects every container on the daemon, running or not: a port or volume of a
+// world may also be held by a container that is no world's.
+func (d *Doctor) containers(ctx context.Context) ([]container, error) {
+	out, err := d.Query(ctx, "ps", "-aq", "--no-trunc")
+	if err != nil {
+		return nil, fmt.Errorf("listing containers: %w", err)
+	}
+	ids := strings.Fields(string(out))
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	out, err = d.Query(ctx, append([]string{"inspect", "--type", "container"}, ids...)...)
+	if err != nil {
+		return nil, fmt.Errorf("inspecting containers: %w", err)
+	}
+	var cs []container
+	if err := json.Unmarshal(out, &cs); err != nil {
+		return nil, fmt.Errorf("parsing docker inspect: %w", err)
+	}
+	return cs, nil
+}
+
+// leaseAddr splits a lease key (compose.PortRequest.Key: service/host_ip/target/proto[#n])
+// into the protocol and the host address a client on this machine connects to.
+func leaseAddr(key string, port int) (proto, addr string) {
+	f := strings.Split(key, "/")
+	if len(f) != 4 {
+		return "", ""
+	}
+	proto, _, _ = strings.Cut(f[3], "#")
+	host := f[1]
+	if host == "" || host == "0.0.0.0" || host == "::" {
+		host = "127.0.0.1"
+	}
+	return proto, net.JoinHostPort(host, strconv.Itoa(port))
+}
+
+func (d *Doctor) checkPorts(ctx context.Context, live []*liveWorld, cs []container, st *registry.State, owner string) []Check {
+	published := map[int][]*container{}
+	for i := range cs {
+		c := &cs[i]
+		if !c.State.Running {
+			continue
+		}
+		seen := map[int]bool{}
+		for _, bs := range c.NetworkSettings.Ports {
+			for _, b := range bs {
+				if p, err := strconv.Atoi(b.HostPort); err == nil && !seen[p] {
+					seen[p] = true
+					published[p] = append(published[p], c)
+				}
+			}
+		}
+	}
+	leasedTo := map[int][]string{}
+	for _, l := range st.Leases {
+		leasedTo[l.Port] = append(leasedTo[l.Port], l.World)
+	}
+	var checks []Check
+	for _, lw := range live {
+		keys := make([]string, 0, len(lw.leases))
+		for k := range lw.leases {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		var probs []string
+		for _, key := range keys {
+			port := lw.leases[key]
+			for _, other := range leasedTo[port] {
+				if other != lw.ID {
+					probs = append(probs, fmt.Sprintf("port %d (%s) is also leased to world %s", port, key, other))
+				}
+			}
+			owners := published[port]
+			if len(owners) == 0 {
+				probs = append(probs, fmt.Sprintf("port %d (%s) is not published by any running container", port, key))
+				continue
+			}
+			foreign := false
+			for _, c := range owners {
+				if !c.of(lw.ID, owner) {
+					foreign = true
+					probs = append(probs, fmt.Sprintf("port %d (%s) is also published by %s", port, key, c.describe(owner)))
+				}
+			}
+			if proto, addr := leaseAddr(key, port); !foreign && proto == "tcp" {
+				dctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+				conn, err := d.Dial(dctx, "tcp", addr)
+				cancel()
+				if err != nil {
+					probs = append(probs, fmt.Sprintf("port %d (%s) is not reachable on %s: %v", port, key, addr, err))
+				} else {
+					conn.Close()
+				}
+			}
+		}
+		c := Check{Check: CheckPorts, World: lw.ID, OK: len(probs) == 0, Detail: strings.Join(probs, "; ")}
+		if c.OK {
+			c.Detail = fmt.Sprintf("%d leased port(s), each published only by this world and reachable", len(keys))
+		}
+		checks = append(checks, c)
+	}
+	return checks
+}
+
+type mountUse struct {
+	world    string
+	where    string // container and path, for messages
+	reported bool   // the world's compose analysis reported this mount as shared
+}
+
+func checkVolumes(live []*liveWorld, cs []container, owner string) []Check {
+	byID := map[string]*liveWorld{}
+	for _, lw := range live {
+		byID[lw.ID] = lw
+	}
+	uses := map[string][]mountUse{} // "volume <name>" or "bind <source>" -> its mounts
+	for i := range cs {
+		c := &cs[i]
+		lw := byID[c.world()]
+		if lw == nil || !c.of(lw.ID, owner) {
+			continue
+		}
+		svc := c.Config.Labels["com.docker.compose.service"]
+		for _, m := range c.Mounts {
+			var key string
+			switch m.Type {
+			case "volume":
+				key = "volume " + m.Name
+			case "bind":
+				key = "bind " + m.Source
+			default:
+				continue
+			}
+			uses[key] = append(uses[key], mountUse{
+				world:    lw.ID,
+				where:    strings.TrimPrefix(c.Name, "/") + ":" + m.Destination,
+				reported: lw.reports(svc, m.Destination),
+			})
+		}
+	}
+	keys := make([]string, 0, len(uses))
+	for k := range uses {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var checks []Check
+	for i, a := range live {
+		for _, b := range live[i+1:] {
+			var bad, shared []string
+			for _, key := range keys {
+				var inA, inB []string
+				reported := true
+				for _, u := range uses[key] {
+					switch u.world {
+					case a.ID:
+						inA = append(inA, u.where)
+					case b.ID:
+						inB = append(inB, u.where)
+					default:
+						continue
+					}
+					reported = reported && u.reported
+				}
+				switch {
+				case len(inA) == 0 || len(inB) == 0:
+				case reported:
+					shared = append(shared, key)
+				default:
+					bad = append(bad, fmt.Sprintf("%s is mounted by both (%s; %s)", key,
+						strings.Join(inA, ", "), strings.Join(inB, ", ")))
+				}
+			}
+			c := Check{Check: CheckVolumes, World: a.ID, Other: b.ID, OK: len(bad) == 0, Detail: strings.Join(bad, "; ")}
+			switch {
+			case c.OK && len(shared) == 0:
+				c.Detail = "no named volume or bind source in common"
+			case c.OK:
+				c.Detail = "in common only what was reported as shared: " + strings.Join(shared, ", ")
+			}
+			checks = append(checks, c)
+		}
+	}
+	return checks
+}
+
+// prove runs the sentinel check of kind on every live world whose environment has urlVar:
+// a token written in each must be readable there and in no other.
+func (d *Doctor) prove(ctx context.Context, kind, urlVar string, live []*liveWorld) []Check {
+	type target struct {
+		w     *liveWorld
+		s     Sentinel
+		token string
+	}
+	var ts []target
+	var checks []Check
+	fail := func(w, detail string) { checks = append(checks, Check{Check: kind, World: w, Detail: detail}) }
+	for _, lw := range live {
+		u := lw.env[urlVar]
+		if u == "" {
+			continue
+		}
+		octx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		s, err := d.Open(octx, kind, u)
+		cancel()
+		if err != nil {
+			fail(lw.ID, "connect: "+err.Error())
+			continue
+		}
+		token := newToken()
+		if err := s.Put(ctx, token); err != nil {
+			s.Close()
+			fail(lw.ID, "writing sentinel: "+err.Error())
+			continue
+		}
+		ts = append(ts, target{lw, s, token})
+		if ok, err := s.Has(ctx, token); err != nil {
+			fail(lw.ID, "reading back sentinel: "+err.Error())
+		} else if !ok {
+			fail(lw.ID, "sentinel written but not read back")
+		}
+	}
+	for i, a := range ts {
+		for _, b := range ts[i+1:] {
+			var probs []string
+			for _, p := range [][2]target{{a, b}, {b, a}} {
+				found, err := p[1].s.Has(ctx, p[0].token)
+				switch {
+				case err != nil:
+					probs = append(probs, fmt.Sprintf("reading %s: %v", p[1].w.ID, err))
+				case found:
+					probs = append(probs, fmt.Sprintf("sentinel written in %s is visible in %s", p[0].w.ID, p[1].w.ID))
+				}
+			}
+			c := Check{Check: kind, World: a.w.ID, Other: b.w.ID, OK: len(probs) == 0, Detail: strings.Join(probs, "; ")}
+			if c.OK {
+				c.Detail = "a token written in each is absent in the other"
+			}
+			checks = append(checks, c)
+		}
+	}
+	// Clean up even if ctx was cancelled; the Redis key expires anyway.
+	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	for _, t := range ts {
+		if err := t.s.Drop(cctx, t.token); err != nil {
+			fail(t.w.ID, fmt.Sprintf("could not remove sentinel %s: %v", t.token, err))
+		}
+		t.s.Close()
+	}
+	return checks
+}
+
+func newToken() string {
+	b := make([]byte, 8)
+	_, _ = rand.Read(b) // never fails (crypto/rand panics instead)
+	return hex.EncodeToString(b)
+}

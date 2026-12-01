@@ -5,7 +5,6 @@
 - Scope narrowed: plug into worktrunk hooks; no worktree manager; no DB cloning/slicing in MVP.
 - Rewrite = generated compose override (`!reset`/`!override`) from `docker compose config` JSON.
 - Shipping: local CLI, single Go binary, GitHub Releases + Homebrew tap. Name `worldtree` is free on Homebrew.
-- Docker images used by spikes removed (19.6 GB -> 7.4 GB).
 - `ARCHITECTURE.md` + `PLAN.md` approved 2026-11-26 (incl. Windows = best-effort CI build + unit tests).
 - Go 1.27.4 installed (official MSI, checksum verified). Lint = gofmt + go vet + staticcheck v0.8.2
   (not golangci-lint: prebuilt binaries lag new Go versions).
@@ -23,14 +22,16 @@
 - Day 8 (reconcile: crash hook after each `up` step, re-run converges with same ports; stolen leased port is
   re-leased; integration: killed mid-`compose up` re-run is 3/3 ready, stolen app port moves) — merged (PR #8).
 - Day 9 (`gc`: registry x labels x filesystem; `ReadyAt`; `dev.worldtree.home` label; compose tied to the
-  worldtree process; kill -9 and rm -rf integration tests) — branch `day-09-gc`.
+  worldtree process; kill -9 and rm -rf integration tests) — merged (PR #9, 2026-12-01).
+- Day 10 (`doctor [--prove] [--json]`: ports, volumes/binds, Postgres sentinel via pgx, Redis via own RESP
+  client; `compose.Plan.Shared`) — branch `day-10-doctor`; acceptance integration test green locally.
 
 ## Workflow
-- Repo: https://github.com/iam-mkd/WorldTree (public). Initial commits pushed to `main` on 2026-11-26.
-- From now on: every change goes on a branch + PR; never push to `main` directly.
+- Repo: https://github.com/iam-mkd/WorldTree (public). Every change on a branch + PR; never push to `main`.
 
 ## Next
-- Day 10: `doctor --prove` — ports, Postgres sentinel (pgx), Redis sentinel (RESP), volume/bind sharing; `--json`.
+- Day 10: PR open, awaiting review/merge.
+- Day 11: `worldtree init` + worktrunk end-to-end (installing worktrunk needs approval).
 
 ## Open questions
 - Licence decided: Apache-2.0 (2026-11-27). Still open: may AGPL/GPL compose files be committed as testdata?

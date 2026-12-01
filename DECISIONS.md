@@ -128,3 +128,25 @@
 - `docker compose` is tied to the worldtree process (Linux `Pdeathsig`, Windows job object with
   kill-on-close): after kill -9 of worldtree, compose stopped, so it cannot recreate containers after `gc`.
   macOS has no equivalent: documented, re-run `gc` once compose is done.
+
+## 2026-12-01 — `doctor` (Day 10)
+- New dependency `github.com/jackc/pgx/v5` (MIT) for the Postgres sentinel, as planned. Redis uses a
+  100-line RESP2 client (`internal/resp`), no dependency.
+- Plain `doctor` is read-only (ports, volumes); `--prove` adds the sentinels, which write into the
+  worlds' databases. The sentinel is a table `worldtree_doctor_<token>` holding the token (another world
+  looks for that table), dropped afterwards; in Redis a key `worldtree:doctor:<token>` with a 10-minute TTL.
+- Checked worlds: this registry's, phase `ready`, dir present, at least one running container, lock
+  free. Others are listed as skipped, not failed: a stopped world is not a leak.
+- Ports: a leased port fails if no running container publishes it, if any container that is not this
+  world's publishes it (all containers on the daemon are inspected, read-only), if it is leased to another
+  world, or if a TCP connect to it fails. UDP is not probed.
+- "Already reported as shared" is matched by (compose service, mount target), not by source path:
+  `compose.Plan.Shared` lists the mounts behind the external-volume, system-bind, docker-socket,
+  shared-readonly-bind and shared-file-bind findings. Docker reports bind sources in its own form
+  (Docker Desktop rewrites Windows paths), so comparing with compose's paths would be fragile. A shared
+  source passes only if every world mounting it reported it. Not covered: `volumes_from: container:x`
+  (warned about at `up`; its mounts carry x's targets, so doctor flags them if two worlds share them).
+- Connection settings come from re-analysing the compose project plus the registry's leases (the same
+  `envfile.Build` that wrote `.worldtree/env`), not from reading that file.
+- Doctor lives in `internal/world` (like gc) rather than `internal/doctor`: it needs `Analyse` and the
+  docker wrapper, and the integration tests stay in one package.

@@ -88,3 +88,43 @@ func TestBindInsideProjectIsUntouched(t *testing.T) {
 		t.Errorf("bind inside project should be left alone: %+v %+v", p.services["db"], p.Findings)
 	}
 }
+
+func TestSharedMountsAreThoseReportedShared(t *testing.T) {
+	cfg := &Config{Name: "x",
+		Services: map[string]Service{"app": {Volumes: []Mount{
+			{Type: "volume", Source: "cache", Target: "/cache"},
+			{Type: "volume", Source: "data", Target: "/data"},
+			{Type: "bind", Source: "/etc/localtime", Target: "/etc/localtime"},
+			{Type: "bind", Source: "/var/run/docker.sock", Target: "/var/run/docker.sock"},
+			{Type: "bind", Source: "/srv/certs", Target: "/certs", ReadOnly: true},
+			{Type: "bind", Source: "/srv/app.conf", Target: "/app.conf"},
+			{Type: "bind", Source: "/srv/uploads", Target: "/uploads"},
+			{Type: "bind", Source: "/w/x/src", Target: "/src"},
+		}}},
+		Volumes: map[string]Volume{"cache": {Name: "shared-cache", External: true}, "data": {}},
+	}
+	p, err := NewPlan(cfg, Options{WorldID: "id", Project: "wt-x-id", ProjectDir: "/w/x",
+		IsFile: func(p string) bool { return p == "/srv/app.conf" }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, m := range p.Shared {
+		if m.Service != "app" {
+			t.Errorf("shared mount of service %q", m.Service)
+		}
+		got[m.Target] = m.Code
+	}
+	want := map[string]string{
+		"/cache": "external-volume", "/etc/localtime": "system-bind", "/var/run/docker.sock": "docker-socket",
+		"/certs": "shared-readonly-bind", "/app.conf": "shared-file-bind",
+	}
+	if len(got) != len(want) {
+		t.Errorf("shared = %v, want %v", got, want)
+	}
+	for k, v := range want {
+		if got[k] != v {
+			t.Errorf("shared[%s] = %q, want %q", k, got[k], v)
+		}
+	}
+}

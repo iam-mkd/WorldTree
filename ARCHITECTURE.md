@@ -78,8 +78,8 @@ internal/compose     run `docker compose config`, analyse, render override (pure
 internal/world       up/down/reconcile state machine
 internal/envfile     .env.worldtree generation (Postgres/Redis/Spring conventions)
 internal/docker      thin wrapper over the `docker` CLI with --format json (labels, ps, rm)
-internal/gc          orphan detection + removal
-internal/doctor      isolation proofs (pgx, RESP)
+internal/gc          orphan detection + removal (built into internal/world, Day 9)
+internal/doctor      isolation proofs (built into internal/world, Day 10; RESP client in internal/resp)
 testdata/compose     immich, mastodon, paperless, edge fixture, Spring sample app
 ```
 

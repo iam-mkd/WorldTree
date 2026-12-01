@@ -74,10 +74,20 @@ type Options struct {
 	IsFile func(path string) bool
 }
 
+// SharedMount is a mount of a service that a finding reports as shared by every world:
+// an external volume, a system path, the Docker socket, a read-only or a file bind.
+// `doctor` accepts these when two worlds mount the same source.
+type SharedMount struct {
+	Service string
+	Target  string // path inside the container
+	Code    string // the finding's code
+}
+
 // Plan is the analysed form of a compose project for one world.
 type Plan struct {
 	Ports    []PortRequest
 	Findings []Finding
+	Shared   []SharedMount
 
 	opts     Options
 	services map[string]*servicePlan
@@ -124,6 +134,13 @@ func NewPlan(cfg *Config, opts Options) (*Plan, error) {
 			continue
 		}
 		p.volumes[key] = p.namespace("volume", cfg.Name, key, v.Name)
+	}
+	for _, name := range sortedKeys(cfg.Services) {
+		for _, m := range cfg.Services[name].Volumes {
+			if v, ok := cfg.Volumes[m.Source]; ok && m.Type == "volume" && v.External {
+				p.Shared = append(p.Shared, SharedMount{Service: name, Target: m.Target, Code: "external-volume"})
+			}
+		}
 	}
 	for _, key := range sortedKeys(cfg.Networks) {
 		n := cfg.Networks[key]
@@ -246,25 +263,33 @@ func (p *Plan) planBind(svc string, m Mount, sp *servicePlan) {
 	}
 	if src == "/var/run/docker.sock" || src == "/run/docker.sock" {
 		p.add(Warn, svc, "docker-socket", "mounts the Docker socket: this container can control every world")
+		p.share(svc, m, "docker-socket")
 		return
 	}
 	for _, sys := range systemBinds {
 		if within(src, sys) || src == sys {
 			p.add(Info, svc, "system-bind", fmt.Sprintf("system path %s mounted as is (shared, expected)", src))
+			p.share(svc, m, "system-bind")
 			return
 		}
 	}
 	if m.ReadOnly {
 		p.add(Info, svc, "shared-readonly-bind", fmt.Sprintf("read-only bind %s outside the project is shared (cannot collide)", src))
+		p.share(svc, m, "shared-readonly-bind")
 		return
 	}
 	if p.opts.IsFile != nil && p.opts.IsFile(src) {
 		p.add(Warn, svc, "shared-file-bind", fmt.Sprintf("writable file bind %s outside the project is shared by every world (not remapped: would become an empty dir)", src))
+		p.share(svc, m, "shared-file-bind")
 		return
 	}
 	dst := path.Join(filepath.ToSlash(p.opts.ProjectDir), ".worldtree", "binds", svc, sanitizePath(m.Target))
 	p.add(Info, svc, "bind-remapped", fmt.Sprintf("writable bind %s outside the project -> %s (starts empty)", src, dst))
 	sp.binds = append(sp.binds, Mount{Type: "bind", Source: dst, Target: m.Target})
+}
+
+func (p *Plan) share(svc string, m Mount, code string) {
+	p.Shared = append(p.Shared, SharedMount{Service: svc, Target: m.Target, Code: code})
 }
 
 // within reports whether p is strictly inside dir. Both are compared in slash form;
