@@ -21,7 +21,8 @@ func TestGCFindsOrphansAndLeavesTheRest(t *testing.T) {
 	}
 	live := t.TempDir()
 	gone := filepath.Join(t.TempDir(), "deleted-worktree")
-	otherHome := t.TempDir()
+	otherHome := "0123456789abcdef " + t.TempDir()
+	twin := "fedcba9876543210 " + reg.Dir() // same path, other registry (another WSL distro)
 	once := time.Unix(100, 0)
 	worlds := []registry.World{
 		{ID: "ready001", Dir: live, Phase: registry.Ready, ReadyAt: once},
@@ -49,18 +50,19 @@ func TestGCFindsOrphansAndLeavesTheRest(t *testing.T) {
 	defer unlock()
 
 	d, _, fq := newTestDowner(reg)
-	fq.answers["ps -a"] = "ready001\t" + reg.Dir() + "\n" +
-		"unreg001\t" + reg.Dir() + "\n" +
-		"oldhome1\t" + filepath.Join(t.TempDir(), "removed-home") + "\n" +
+	fq.answers["ps -a"] = "ready001\t" + reg.Owner() + "\n" +
+		"unreg001\t" + reg.Owner() + "\n" +
+		"twinreg1\t" + twin + "\n" +
+		"oldhome1\t" + "0000000000000001 " + filepath.Join(t.TempDir(), "removed-home") + "\n" +
 		"otherhm1\t" + otherHome + "\n" +
 		"nolabel1\t\n" +
-		"../../evil\t" + reg.Dir() + "\n" +
-		"shared01\t" + reg.Dir() + "\n" +
+		"../../evil\t" + reg.Owner() + "\n" +
+		"shared01\t" + reg.Owner() + "\n" +
 		"shared01\t" + otherHome + "\n" +
-		"shared02\t" + reg.Dir() + "\n" +
+		"shared02\t" + reg.Owner() + "\n" +
 		"shared02\t" + otherHome + "\n" +
 		"stray001\t" + otherHome + "\n"
-	fq.answers["volume ls"] = "unreg001\t" + reg.Dir() + "\n"
+	fq.answers["volume ls"] = "unreg001\t" + reg.Owner() + "\n"
 	// stray001's leases are only an orphan once nothing in Docker carries its id.
 	if err := reg.Update(func(s *registry.State) error {
 		s.Leases = append(s.Leases, registry.Lease{Port: 20002, World: "stray002", Key: "db/0.0.0.0/5432/tcp"})
@@ -92,8 +94,8 @@ func TestGCFindsOrphansAndLeavesTheRest(t *testing.T) {
 			t.Errorf("%s: reason %q, want %q", id, got[id], r)
 		}
 	}
-	if len(scan.OtherHomes) != 2 || !strings.Contains(strings.Join(scan.OtherHomes, ","), otherHome) {
-		t.Errorf("other homes = %v, want %s and the missing one", scan.OtherHomes, otherHome)
+	if all := strings.Join(scan.OtherHomes, ","); len(scan.OtherHomes) != 3 || !strings.Contains(all, otherHome) || !strings.Contains(all, twin) {
+		t.Errorf("other homes = %v, want %s, %s and the missing one", scan.OtherHomes, otherHome, twin)
 	}
 	if strings.Join(scan.Unlabelled, ",") != "nolabel1" {
 		t.Errorf("unlabelled = %v, want [nolabel1]", scan.Unlabelled)
@@ -142,7 +144,7 @@ func TestGCCollectSweepsUnregisteredByLabel(t *testing.T) {
 	}
 	d, calls, fq := newTestDowner(reg)
 	// c9 is another registry's container for the same id, created after Collect's ownership check.
-	fq.answers["ps -a label=dev.worldtree.world=unreg001"] = "c1\t" + reg.Dir() + "\nc9\t" + t.TempDir() + "\n"
+	fq.answers["ps -a label=dev.worldtree.world=unreg001"] = "c1\t" + reg.Owner() + "\nc9\tfedcba9876543210 " + reg.Dir() + "\n"
 	if _, err := d.Collect(context.Background(), Orphan{ID: "unreg001", Reason: ReasonUnregistered}); err != nil {
 		t.Fatal(err)
 	}
@@ -169,7 +171,7 @@ func TestGCCollectLeavesIdSharedWithAnotherRegistry(t *testing.T) {
 		t.Fatal(err)
 	}
 	d, calls, fq := newTestDowner(reg)
-	fq.answers["ps -a"] = "unreg001\t" + reg.Dir() + "\nunreg001\t" + t.TempDir() + "\n"
+	fq.answers["ps -a"] = "unreg001\t" + reg.Owner() + "\nunreg001\tfedcba9876543210 " + reg.Dir() + "\n"
 	if _, err := d.Collect(context.Background(), Orphan{ID: "unreg001", Reason: ReasonUnregistered}); !errors.Is(err, ErrShared) {
 		t.Errorf("err = %v, want ErrShared", err)
 	}
@@ -317,7 +319,7 @@ func TestGCCollectSweepOfRegisteredWorldKeepsOtherRegistries(t *testing.T) {
 	}
 	d, _, fq := newTestDowner(u.Reg)
 	// Listed by the sweep only, i.e. c9 appeared after Collect's ownership check.
-	fq.answers["ps -a label=dev.worldtree.world="+up.ID] = "c1\t" + u.Reg.Dir() + "\nc2\t\nc9\t" + t.TempDir() + "\n"
+	fq.answers["ps -a label=dev.worldtree.world="+up.ID] = "c1\t" + u.Reg.Owner() + "\nc2\t\nc9\tfedcba9876543210 " + u.Reg.Dir() + "\n"
 	if _, err := d.Collect(context.Background(), Orphan{ID: up.ID, Reason: ReasonDirGone}); err != nil {
 		t.Fatal(err)
 	}

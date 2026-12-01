@@ -92,7 +92,9 @@
 - New `ReadyAt` in the registry (kept across `Put`): `up` sets phase `creating` on every run, so a ready world
   whose re-`up` failed looked like a crashed first `up`. A world that was ready once is never gc'd while
   its dir exists: it may hold the agent's data.
-- New label `dev.worldtree.home=<registry dir>` on every resource and the cleanup container. Without it a
+- New label `dev.worldtree.home="<random registry id> <registry dir>"` on every resource and the cleanup
+  container. The id (16 hex, `registry.id`, made once per registry dir) tells apart registries with the
+  same path on one shared daemon (Docker Desktop with several WSL distros); the dir is for messages. Without it a
   `gc` with one WORLDTREE_HOME (a test run) would delete the worlds of another (the user's). Resources of
   another existing registry are reported and left alone; so are resources with no home label (made before
   it) whose world id this registry does not know. Unlabelled resources of a world this registry *does*

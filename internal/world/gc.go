@@ -41,10 +41,10 @@ type Orphan struct {
 // Scan is what `gc` found.
 type Scan struct {
 	Orphans []Orphan
-	// OtherHomes are other registry dirs that own labelled resources: their worlds are left
-	// alone (run gc with WORLDTREE_HOME set to them). That includes a dir missing on this
-	// machine: a Docker daemon can be shared (Docker Desktop with several WSL distros, a remote
-	// context), so a path absent here does not prove that its registry is gone.
+	// OtherHomes are the owners (registry.Owner) of other registries with labelled resources:
+	// their worlds are left alone (run gc with WORLDTREE_HOME set to their dir). That includes a
+	// dir missing on this machine, and one with this registry's own path: a Docker daemon can be
+	// shared (Docker Desktop with several WSL distros, a remote context).
 	OtherHomes []string
 	// Unlabelled are world ids whose resources carry no home label (made before it existed)
 	// and that this registry does not know; left alone, since their owner is unknown.
@@ -101,7 +101,7 @@ func (d *Downer) Orphans(ctx context.Context) (*Scan, error) {
 			scan.Orphans = append(scan.Orphans, o)
 		}
 	}
-	mine := d.Reg.Dir()
+	mine := d.Reg.Owner()
 	for id, w := range st.Worlds {
 		if r := orphanReason(w); r != "" {
 			if !owns(homes[id], mine, true) {
@@ -169,7 +169,7 @@ func (d *Downer) Collect(ctx context.Context, o Orphan) (*DownResult, error) {
 	if err != nil {
 		return nil, err
 	}
-	hs, mine := homes[o.ID], d.Reg.Dir()
+	hs, mine := homes[o.ID], d.Reg.Owner()
 	if w := st.Worlds[o.ID]; w != nil {
 		if orphanReason(w) == "" {
 			return nil, ErrNotOrphan

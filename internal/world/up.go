@@ -39,7 +39,7 @@ type Analysis struct {
 type Loader func(ctx context.Context, dir string, files []string) ([]byte, error)
 
 // Analyse resolves the compose files of absDir once, then loads and analyses them. home is
-// the registry dir the world belongs to (compose.Options.Home). load needs the compose CLI
+// the registry the world belongs to (registry.Owner; compose.Options.Home). load needs the compose CLI
 // but creates nothing in Docker.
 func Analyse(ctx context.Context, absDir, home string, load Loader) (*Analysis, error) {
 	files, err := compose.DefaultFiles(absDir)
@@ -172,7 +172,7 @@ func (u *Upper) Up(ctx context.Context, absDir string) (*UpResult, error) {
 		return nil, err
 	}
 
-	a, err := Analyse(ctx, absDir, u.Reg.Dir(), u.Load)
+	a, err := Analyse(ctx, absDir, u.Reg.Owner(), u.Load)
 	if err != nil {
 		return nil, err
 	}

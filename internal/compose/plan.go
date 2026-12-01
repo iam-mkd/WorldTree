@@ -13,7 +13,7 @@ import (
 // `gc` can find them from Docker alone.
 const LabelWorld = "dev.worldtree.world"
 
-// LabelHome holds the absolute registry dir of the world (Options.Home), so `gc` only
+// LabelHome holds the registry that made the world (Options.Home: "<registry id> <dir>"), so `gc` only
 // removes resources of its own registry and leaves other WORLDTREE_HOMEs alone.
 const LabelHome = "dev.worldtree.home"
 
@@ -66,7 +66,7 @@ type PortRequest struct {
 // Options identify the world the override is rendered for.
 type Options struct {
 	WorldID    string // short id, value of the dev.worldtree.world label
-	Home       string // registry dir, value of the dev.worldtree.home label; empty: no label
+	Home       string // registry owner (registry.Owner), value of the dev.worldtree.home label; empty: no label
 	Project    string // compose project name of the world
 	ProjectDir string // absolute directory holding the compose project (the worktree)
 	// IsFile reports whether a bind source is an existing regular file.

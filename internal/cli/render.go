@@ -44,10 +44,8 @@ Exit status is 1 if any finding is an error (the project cannot be isolated as i
 			if err != nil {
 				return err
 			}
-			if home, err = filepath.Abs(home); err != nil {
-				return err
-			}
-			a, err := world.Analyse(ctx, abs, home, compose.LoadConfig)
+			// The registry's owner label, if it exists yet; render creates nothing.
+			a, err := world.Analyse(ctx, abs, registry.PeekOwner(home), compose.LoadConfig)
 			if err != nil {
 				return err
 			}

@@ -85,6 +85,29 @@ func open(t *testing.T) *Registry {
 	return r
 }
 
+// TestRegistryIDIsStableAndUnique: the owner label tells apart two registries at one path
+// (e.g. two WSL distros sharing a Docker daemon), and survives reopening.
+func TestRegistryIDIsStableAndUnique(t *testing.T) {
+	dir := t.TempDir()
+	a, err := Open(dir)
+	must(t, err)
+	b, err := Open(dir)
+	must(t, err)
+	if a.Owner() != b.Owner() || PeekOwner(dir) != a.Owner() || OwnerDir(a.Owner()) != a.Dir() {
+		t.Errorf("owner not stable: %q %q %q", a.Owner(), b.Owner(), PeekOwner(dir))
+	}
+	other := t.TempDir()
+	if PeekOwner(other) != "" {
+		t.Errorf("PeekOwner created or invented an id")
+	}
+	must(t, os.Remove(filepath.Join(dir, "registry.id"))) // a second registry at the same path
+	c, err := Open(dir)
+	must(t, err)
+	if c.Owner() == a.Owner() || c.Dir() != a.Dir() {
+		t.Errorf("new registry at the same path has the same owner %q", c.Owner())
+	}
+}
+
 func TestEmptyRegistryLoads(t *testing.T) {
 	s, err := open(t).Load()
 	if err != nil || s.Version != SchemaVersion || len(s.Worlds) != 0 {

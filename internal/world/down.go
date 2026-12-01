@@ -136,7 +136,7 @@ func (d *Downer) removeGenerated(ctx context.Context, id, gen, neutral string) e
 	}
 	fmt.Fprintf(d.Log, "%s holds files owned by a container user; deleting them from a %s container\n", gen, CleanupImage)
 	if rerr := d.Run(ctx, neutral, d.Log, "run", "--rm", "--name", CleanupContainer(id),
-		"--label", compose.LabelWorld+"="+id, "--label", compose.LabelHome+"="+d.Reg.Dir(), "--label", LabelCleanup+"=true",
+		"--label", compose.LabelWorld+"="+id, "--label", compose.LabelHome+"="+d.Reg.Owner(), "--label", LabelCleanup+"=true",
 		"-v", gen+":/w", CleanupImage, "find", "/w", "-mindepth", "1", "-delete"); rerr != nil {
 		// The docker client may have been killed (cancelled ctx) while the container keeps
 		// running: make sure it is gone before the world lock is released, even if ctx is cancelled.

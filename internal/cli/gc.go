@@ -7,6 +7,7 @@ import (
 	"text/tabwriter"
 
 	"github.com/iam-mkd/WorldTree/internal/compose"
+	"github.com/iam-mkd/WorldTree/internal/registry"
 	"github.com/iam-mkd/WorldTree/internal/world"
 	"github.com/spf13/cobra"
 )
@@ -46,10 +47,11 @@ containers, networks, volumes (including its database), leases, registry record 
 			}
 			out := cmd.OutOrStdout()
 			for _, h := range scan.OtherHomes {
-				fmt.Fprintf(out, "skipping worlds of another registry: %s (run gc with WORLDTREE_HOME set to it", h)
-				if _, err := os.Stat(h); os.IsNotExist(err) {
-					fmt.Fprint(out, "; not found on this machine. If it is really gone, remove its resources with"+
-						" `docker rm/volume rm/network rm` filtered by label "+compose.LabelHome+"=<that dir>")
+				dir := registry.OwnerDir(h)
+				fmt.Fprintf(out, "skipping worlds of another registry: %s (run gc with WORLDTREE_HOME set to it", dir)
+				if _, err := os.Stat(dir); os.IsNotExist(err) {
+					fmt.Fprintf(out, "; not found on this machine. If it is really gone, remove its resources with"+
+						" `docker rm/volume rm/network rm` filtered by label %s=%q", compose.LabelHome, h)
 				}
 				fmt.Fprintln(out, ")")
 			}

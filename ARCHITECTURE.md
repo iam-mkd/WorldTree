@@ -49,10 +49,10 @@ The original compose file is never modified.
 
 ## How `gc` decides something is an orphan
 Join three sources: the registry, Docker resources with label `dev.worldtree.world` (and
-`dev.worldtree.home` = the registry dir that made them), and the filesystem. Worlds whose lock is held
+`dev.worldtree.home` = random id + dir of the registry that made them), and the filesystem. Worlds whose lock is held
 (an `up`/`down` is running) are skipped. A world is orphaned if its dir no longer exists, its `down` did
 not finish (`removing`), or its first `up` never finished (`creating`, never ready); labelled resources
-of this registry with no record, resources of a registry dir that is gone, and leases of no world are
+of this registry with no record and leases of no world are
 orphans too. Each is re-checked under its world lock, then removed with
 `docker compose -p <project> down -v` (works from labels alone, verified in Spike A),
 plus label-filtered `docker rm/volume rm/network rm` for leftovers, then the lease is released.
