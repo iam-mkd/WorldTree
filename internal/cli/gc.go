@@ -3,8 +3,10 @@ package cli
 import (
 	"errors"
 	"fmt"
+	"os"
 	"text/tabwriter"
 
+	"github.com/iam-mkd/WorldTree/internal/compose"
 	"github.com/iam-mkd/WorldTree/internal/world"
 	"github.com/spf13/cobra"
 )
@@ -20,13 +22,13 @@ filesystem, and lists what is orphaned:
   - a world whose directory is gone (a deleted worktree)
   - a world whose first 'up' never finished (killed or failed), or whose 'down' did not finish
   - containers, volumes or networks of this registry that it has no record of
-  - resources of a registry directory that no longer exists (e.g. a killed test run)
   - port leases of no world
 
 A world that is busy (an 'up' or 'down' is running) is never touched, and neither is a world
 whose dir still exists, that was ready once and whose later 'up' failed: it may hold data; 'up'
 or 'down' it yourself. Resources of other registries (another WORLDTREE_HOME) are left alone,
-also when the same dir was used with both.
+also when the same dir was used with both, and also when that registry's dir does not exist
+here: the Docker daemon may be shared with another machine or WSL distro.
 
 Without --yes nothing is changed. With --yes each orphan is removed like 'worldtree down':
 containers, networks, volumes (including its database), leases, registry record and
@@ -44,7 +46,12 @@ containers, networks, volumes (including its database), leases, registry record 
 			}
 			out := cmd.OutOrStdout()
 			for _, h := range scan.OtherHomes {
-				fmt.Fprintf(out, "skipping worlds of another registry: %s (run gc with WORLDTREE_HOME set to it)\n", h)
+				fmt.Fprintf(out, "skipping worlds of another registry: %s (run gc with WORLDTREE_HOME set to it", h)
+				if _, err := os.Stat(h); os.IsNotExist(err) {
+					fmt.Fprint(out, "; not found on this machine. If it is really gone, remove its resources with"+
+						" `docker rm/volume rm/network rm` filtered by label "+compose.LabelHome+"=<that dir>")
+				}
+				fmt.Fprintln(out, ")")
 			}
 			if n := len(scan.Shared); n > 0 {
 				fmt.Fprintf(out, "skipping %d world id(s) with resources of more than one registry (same dir used with two WORLDTREE_HOMEs): %v\n", n, scan.Shared)

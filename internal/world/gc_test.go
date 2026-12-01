@@ -54,6 +54,7 @@ func TestGCFindsOrphansAndLeavesTheRest(t *testing.T) {
 		"oldhome1\t" + filepath.Join(t.TempDir(), "removed-home") + "\n" +
 		"otherhm1\t" + otherHome + "\n" +
 		"nolabel1\t\n" +
+		"../../evil\t" + reg.Dir() + "\n" +
 		"shared01\t" + reg.Dir() + "\n" +
 		"shared01\t" + otherHome + "\n" +
 		"shared02\t" + reg.Dir() + "\n" +
@@ -81,7 +82,6 @@ func TestGCFindsOrphansAndLeavesTheRest(t *testing.T) {
 		"remov001": ReasonDownCut,
 		"gone0001": ReasonDirGone,
 		"unreg001": ReasonUnregistered,
-		"oldhome1": ReasonHomeGone,
 		"stray002": ReasonLeasesOnly,
 	}
 	if len(got) != len(want) {
@@ -92,8 +92,8 @@ func TestGCFindsOrphansAndLeavesTheRest(t *testing.T) {
 			t.Errorf("%s: reason %q, want %q", id, got[id], r)
 		}
 	}
-	if strings.Join(scan.OtherHomes, ",") != otherHome {
-		t.Errorf("other homes = %v, want [%s]", scan.OtherHomes, otherHome)
+	if len(scan.OtherHomes) != 2 || !strings.Contains(strings.Join(scan.OtherHomes, ","), otherHome) {
+		t.Errorf("other homes = %v, want %s and the missing one", scan.OtherHomes, otherHome)
 	}
 	if strings.Join(scan.Unlabelled, ",") != "nolabel1" {
 		t.Errorf("unlabelled = %v, want [nolabel1]", scan.Unlabelled)

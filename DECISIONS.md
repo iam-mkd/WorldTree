@@ -100,6 +100,14 @@
   existed there was no way to make them under another registry without sharing that dir (unsupported).
   Cross-registry removal is not coordinated: each registry has its own locks, by design (a test home
   must never block or see the user's).
+- Resources of a registry dir that does not exist on this machine are reported, not removed: a Docker
+  daemon can be shared (Docker Desktop with several WSL distros, a remote context), so a missing path is no
+  proof the registry is gone. (First version removed them as "deleted registry".)
+- World ids read from Docker labels are used only if they are plain [a-z0-9] (no separators, no dots): they name
+  lock files.
+- Known and accepted: a world left in `creating` by a failed re-`up` of a build older than `ReadyAt`
+  (none was released), or rewritten by such a build, looks never-ready. gc lists it before removing;
+  `--yes` is the user's call.
   A world id with resources of two registries (the same dir used with both) is skipped entirely: compose
   down goes by project name, which is the same in both. Checked again under the lock; the label sweep of
   an unregistered world is filtered by its home too. Explicit `down <dir>` is unchanged (it targets a dir).

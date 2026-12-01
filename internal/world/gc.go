@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -18,7 +19,6 @@ const (
 	ReasonDownCut      = "a `down` did not finish"
 	ReasonUpNeverReady = "its first `up` never finished"
 	ReasonUnregistered = "Docker resources with no registry record"
-	ReasonHomeGone     = "Docker resources of a deleted registry"
 	ReasonLeasesOnly   = "port leases with no world"
 )
 
@@ -36,14 +36,15 @@ type Orphan struct {
 	Dir     string         // registered dir; "" if unregistered
 	Project string         // registered compose project; "" if unregistered
 	Phase   registry.Phase // "" if unregistered
-	Home    string         // registry dir from the resources' label (ReasonHomeGone)
 }
 
 // Scan is what `gc` found.
 type Scan struct {
 	Orphans []Orphan
-	// OtherHomes are registry dirs that still exist and own labelled resources: their worlds
-	// are left alone (run gc with WORLDTREE_HOME set to them).
+	// OtherHomes are other registry dirs that own labelled resources: their worlds are left
+	// alone (run gc with WORLDTREE_HOME set to them). That includes a dir missing on this
+	// machine: a Docker daemon can be shared (Docker Desktop with several WSL distros, a remote
+	// context), so a path absent here does not prove that its registry is gone.
 	OtherHomes []string
 	// Unlabelled are world ids whose resources carry no home label (made before it existed)
 	// and that this registry does not know; left alone, since their owner is unknown.
@@ -124,11 +125,9 @@ func (d *Downer) Orphans(ctx context.Context) (*Scan, error) {
 			add(Orphan{ID: id, Reason: ReasonUnregistered})
 		case len(hs) == 1 && only == "":
 			scan.Unlabelled = append(scan.Unlabelled, id)
-		case len(hs) == 1 && !exists(only):
-			add(Orphan{ID: id, Reason: ReasonHomeGone, Home: only})
 		default:
 			for h := range hs {
-				if h != "" && h != mine && exists(h) {
+				if h != "" && h != mine {
 					others[h] = true
 				}
 			}
@@ -194,16 +193,10 @@ func (d *Downer) Collect(ctx context.Context, o Orphan) (*DownResult, error) {
 	// unregisters it last, both under the lock we hold: so whatever is labelled with this id
 	// and this registry now is left over. Its dir and project are unknown; the sweep goes by
 	// the world and home labels, so it cannot reach another registry's resources.
-	owner := mine
-	if o.Reason == ReasonHomeGone {
-		if owner = o.Home; exists(owner) {
-			return nil, ErrNotOrphan // that registry is back
-		}
-	}
-	if !owns(hs, owner, false) {
+	if !owns(hs, mine, false) {
 		return nil, ErrShared
 	}
-	return d.remove(ctx, o.ID, "", "", func(h string) bool { return h == owner })
+	return d.remove(ctx, o.ID, "", "", func(h string) bool { return h == mine })
 }
 
 func (d *Downer) lockFree(id string) bool {
@@ -231,7 +224,8 @@ func (d *Downer) labelled(ctx context.Context) (map[string]map[string]bool, erro
 		}
 		for _, line := range strings.Split(string(b), "\n") {
 			id, home, _ := strings.Cut(strings.TrimRight(line, "\r"), "\t")
-			if id = strings.TrimSpace(id); id == "" {
+			// The id names a lock file: anything that could be a path is ignored.
+			if id = strings.TrimSpace(id); !validID.MatchString(id) {
 				continue
 			}
 			if out[id] == nil {
@@ -242,6 +236,8 @@ func (d *Downer) labelled(ctx context.Context) (map[string]map[string]bool, erro
 	}
 	return out, nil
 }
+
+var validID = regexp.MustCompile(`^[a-z0-9]{1,64}$`) // no path separators or dots
 
 func exists(p string) bool {
 	_, err := os.Stat(p)
