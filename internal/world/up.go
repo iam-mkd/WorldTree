@@ -38,9 +38,10 @@ type Analysis struct {
 // Loader runs `docker compose config` for dir with exactly files (compose.LoadConfig).
 type Loader func(ctx context.Context, dir string, files []string) ([]byte, error)
 
-// Analyse resolves the compose files of absDir once, then loads and analyses them. load
-// needs the compose CLI but creates nothing in Docker.
-func Analyse(ctx context.Context, absDir string, load Loader) (*Analysis, error) {
+// Analyse resolves the compose files of absDir once, then loads and analyses them. home is
+// the registry the world belongs to (registry.Owner; compose.Options.Home). load needs the compose CLI
+// but creates nothing in Docker.
+func Analyse(ctx context.Context, absDir, home string, load Loader) (*Analysis, error) {
 	files, err := compose.DefaultFiles(absDir)
 	if err != nil {
 		return nil, err
@@ -56,7 +57,7 @@ func Analyse(ctx context.Context, absDir string, load Loader) (*Analysis, error)
 	id := ID(absDir)
 	project := ProjectName(filepath.Base(absDir), id)
 	plan, err := compose.NewPlan(cfg, compose.Options{
-		WorldID: id, Project: project, ProjectDir: absDir, IsFile: isFile,
+		WorldID: id, Home: home, Project: project, ProjectDir: absDir, IsFile: isFile,
 	})
 	if err != nil {
 		return nil, err
@@ -141,6 +142,30 @@ func (u *Upper) ownPorts(ctx context.Context, id string) (map[int]bool, error) {
 	return own, nil
 }
 
+// refuseForeign fails if Docker holds resources of world id made by another registry
+// (dev.worldtree.home of another owner). Unlabelled ones predate the label and are accepted.
+func (u *Upper) refuseForeign(ctx context.Context, id string) error {
+	format := `{{.Label "` + compose.LabelHome + `"}}`
+	filter := "label=" + compose.LabelWorld + "=" + id
+	for _, list := range [][]string{
+		{"ps", "-a", "--filter", filter, "--format", format},
+		{"volume", "ls", "--filter", filter, "--format", format},
+		{"network", "ls", "--filter", filter, "--format", format},
+	} {
+		out, err := u.Query(ctx, list...)
+		if err != nil {
+			return fmt.Errorf("checking for another registry's world %s: %w", id, err)
+		}
+		for _, h := range strings.Split(string(out), "\n") {
+			if h = strings.TrimSpace(h); h != "" && h != u.Reg.Owner() {
+				return fmt.Errorf("this dir's world %s belongs to another worldtree registry (%s); use that "+
+					"WORLDTREE_HOME, or remove it there with `worldtree down` first", id, registry.OwnerDir(h))
+			}
+		}
+	}
+	return nil
+}
+
 // UpResult describes a world after a successful `up`.
 type UpResult struct {
 	*Analysis
@@ -170,8 +195,13 @@ func (u *Upper) Up(ctx context.Context, absDir string) (*UpResult, error) {
 	if err := ensureNoCleanup(ctx, u.Query, ID(absDir)); err != nil {
 		return nil, err
 	}
+	// One dir, one registry: two registries on one daemon would share the compose project, and
+	// one's `down` or `gc` could remove the other's resources.
+	if err := u.refuseForeign(ctx, ID(absDir)); err != nil {
+		return nil, err
+	}
 
-	a, err := Analyse(ctx, absDir, u.Load)
+	a, err := Analyse(ctx, absDir, u.Reg.Owner(), u.Load)
 	if err != nil {
 		return nil, err
 	}
@@ -265,6 +295,7 @@ func (u *Upper) Up(ctx context.Context, absDir string) (*UpResult, error) {
 		}
 		cp := *w
 		cp.Phase = registry.Ready
+		cp.ReadyAt = u.Now()
 		s.Put(cp, u.Now())
 		return nil
 	})
@@ -309,7 +340,10 @@ func runDocker(ctx context.Context, dir string, log io.Writer, args ...string) e
 	cmd := exec.CommandContext(ctx, "docker", args...)
 	cmd.Dir = dir
 	cmd.Stdout, cmd.Stderr = log, log
-	return cmd.Run()
+	if err := startTied(cmd); err != nil {
+		return err
+	}
+	return cmd.Wait()
 }
 
 func isFile(p string) bool {

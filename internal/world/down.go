@@ -67,9 +67,16 @@ func (d *Downer) Down(ctx context.Context, absDir string) (*DownResult, error) {
 		return nil, err
 	}
 	defer unlock()
+	return d.remove(ctx, id, absDir, ProjectName(filepath.Base(absDir), id), nil)
+}
 
-	res := &DownResult{ID: id, Project: ProjectName(filepath.Base(absDir), id)}
-	err = d.Reg.Update(func(s *registry.State) error {
+// remove is Down without the world lock, which the caller holds. project is used if the
+// world has no registry record ("": skip compose down, the label sweep alone removes it);
+// dir is the world dir ("" if unknown: its .worldtree is kept); owned, if set, limits the label
+// sweep to resources whose dev.worldtree.home label it accepts.
+func (d *Downer) remove(ctx context.Context, id, dir, project string, owned func(home string) bool) (*DownResult, error) {
+	res := &DownResult{ID: id, Project: project}
+	err := d.Reg.Update(func(s *registry.State) error {
 		w, ok := s.Worlds[id]
 		if !ok {
 			return nil
@@ -89,20 +96,24 @@ func (d *Downer) Down(ctx context.Context, absDir string) (*DownResult, error) {
 
 	// The registry dir holds no compose file, so compose cannot pick up the user's.
 	neutral := filepath.Dir(d.Reg.Path())
-	if err := d.Run(ctx, neutral, d.Log, "compose", "-p", res.Project, "down", "-v", "--remove-orphans"); err != nil {
-		return nil, fmt.Errorf("docker compose down for %s failed; world %s left in phase %q (re-run `worldtree down`): %w",
-			res.Project, id, registry.Removing, err)
+	if res.Project != "" { // unknown for an unregistered world found by `gc`: the sweep does it
+		if err := d.Run(ctx, neutral, d.Log, "compose", "-p", res.Project, "down", "-v", "--remove-orphans"); err != nil {
+			return nil, fmt.Errorf("docker compose down for %s failed; world %s left in phase %q (re-run `worldtree down`): %w",
+				res.Project, id, registry.Removing, err)
+		}
 	}
-	n, err := d.sweep(ctx, id)
+	n, err := d.sweep(ctx, id, owned)
 	res.Swept = n
 	if err != nil {
 		return nil, err
 	}
 
-	gen := filepath.Join(absDir, filepath.Dir(filepath.FromSlash(OverridePath)))
-	if err := d.removeGenerated(ctx, id, gen, neutral); err != nil {
-		return nil, fmt.Errorf("removing %s failed; world %s left in phase %q with its leases (re-run `worldtree down`): %w",
-			gen, id, registry.Removing, err)
+	if dir != "" {
+		gen := filepath.Join(dir, filepath.Dir(filepath.FromSlash(OverridePath)))
+		if err := d.removeGenerated(ctx, id, gen, neutral); err != nil {
+			return nil, fmt.Errorf("removing %s failed; world %s left in phase %q with its leases (re-run `worldtree down`): %w",
+				gen, id, registry.Removing, err)
+		}
 	}
 	if err := d.Reg.Update(func(s *registry.State) error { s.Remove(id); return nil }); err != nil {
 		return nil, err
@@ -125,7 +136,7 @@ func (d *Downer) removeGenerated(ctx context.Context, id, gen, neutral string) e
 	}
 	fmt.Fprintf(d.Log, "%s holds files owned by a container user; deleting them from a %s container\n", gen, CleanupImage)
 	if rerr := d.Run(ctx, neutral, d.Log, "run", "--rm", "--name", CleanupContainer(id),
-		"--label", compose.LabelWorld+"="+id, "--label", LabelCleanup+"=true",
+		"--label", compose.LabelWorld+"="+id, "--label", compose.LabelHome+"="+d.Reg.Owner(), "--label", LabelCleanup+"=true",
 		"-v", gen+":/w", CleanupImage, "find", "/w", "-mindepth", "1", "-delete"); rerr != nil {
 		// The docker client may have been killed (cancelled ctx) while the container keeps
 		// running: make sure it is gone before the world lock is released, even if ctx is cancelled.
@@ -172,15 +183,18 @@ func ensureNoCleanup(ctx context.Context, query func(ctx context.Context, args .
 
 // sweep removes resources labelled with the world id that compose down did not, such as
 // containers started outside compose with the label, or resources of a renamed project.
-func (d *Downer) sweep(ctx context.Context, id string) (int, error) {
+// A non-nil owned limits it to resources whose home label it accepts (`gc`: never another
+// registry's); the label is read in the same listing that the removal acts on.
+func (d *Downer) sweep(ctx context.Context, id string, owned func(home string) bool) (int, error) {
 	filter := "label=" + compose.LabelWorld + "=" + id
+	format := "\t{{.Label \"" + compose.LabelHome + "\"}}"
 	kinds := []struct {
 		list []string
 		rm   []string
 	}{
-		{[]string{"ps", "-aq", "--filter", filter}, []string{"rm", "-f"}},
-		{[]string{"volume", "ls", "-q", "--filter", filter}, []string{"volume", "rm", "-f"}},
-		{[]string{"network", "ls", "-q", "--filter", filter}, []string{"network", "rm"}},
+		{[]string{"ps", "-a", "--filter", filter, "--format", "{{.ID}}" + format}, []string{"rm", "-f"}},
+		{[]string{"volume", "ls", "--filter", filter, "--format", "{{.Name}}" + format}, []string{"volume", "rm", "-f"}},
+		{[]string{"network", "ls", "--filter", filter, "--format", "{{.ID}}" + format}, []string{"network", "rm"}},
 	}
 	total := 0
 	for _, k := range kinds { // containers first: volumes and networks in use cannot be removed
@@ -188,7 +202,13 @@ func (d *Downer) sweep(ctx context.Context, id string) (int, error) {
 		if err != nil {
 			return total, err
 		}
-		ids := strings.Fields(string(out))
+		var ids []string
+		for _, line := range strings.Split(string(out), "\n") {
+			name, home, _ := strings.Cut(strings.TrimRight(line, "\r"), "\t")
+			if name = strings.TrimSpace(name); name != "" && (owned == nil || owned(strings.TrimSpace(home))) {
+				ids = append(ids, name)
+			}
+		}
 		if len(ids) == 0 {
 			continue
 		}

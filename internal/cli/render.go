@@ -40,7 +40,12 @@ Exit status is 1 if any finding is an error (the project cannot be isolated as i
 			if _, err := compose.CheckVersion(ctx); err != nil {
 				return err
 			}
-			a, err := world.Analyse(ctx, abs, compose.LoadConfig)
+			home, err := registry.DefaultDir()
+			if err != nil {
+				return err
+			}
+			// The registry's owner label, if it exists yet; render creates nothing.
+			a, err := world.Analyse(ctx, abs, registry.PeekOwner(home), compose.LoadConfig)
 			if err != nil {
 				return err
 			}

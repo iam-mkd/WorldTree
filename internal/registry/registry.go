@@ -10,13 +10,17 @@ package registry
 
 import (
 	"bytes"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"sort"
+	"strings"
 	"time"
 )
 
@@ -42,6 +46,10 @@ type World struct {
 	Phase     Phase     `json:"phase"`
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
+	// ReadyAt is when `up` last brought the world to ready; zero if it never got there.
+	// A later failed `up` sets Phase back to creating but keeps ReadyAt, so `gc` can tell a
+	// world that once worked (keep: it may hold data) from an `up` that never finished.
+	ReadyAt time.Time `json:"ready_at,omitzero"`
 }
 
 // Lease reserves one host port for one world. Key identifies what it is for
@@ -65,15 +73,66 @@ func newState() *State { return &State{Version: SchemaVersion, Worlds: map[strin
 // goroutines and processes at once.
 type Registry struct {
 	dir         string
+	id          string
 	LockTimeout time.Duration
 }
 
 // Open returns the registry in dir, creating dir if needed.
 func Open(dir string) (*Registry, error) {
+	dir, err := filepath.Abs(dir)
+	if err != nil {
+		return nil, fmt.Errorf("registry: %w", err)
+	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, fmt.Errorf("registry: %w", err)
 	}
-	return &Registry{dir: dir, LockTimeout: 30 * time.Second}, nil
+	id, err := loadOrCreateID(dir)
+	if err != nil {
+		return nil, err
+	}
+	return &Registry{dir: dir, id: id, LockTimeout: 30 * time.Second}, nil
+}
+
+const idFile = "registry.id"
+
+var validRegistryID = regexp.MustCompile(`^[0-9a-f]{16}$`)
+
+// loadOrCreateID returns the registry's random id, creating it on first use. It is published
+// with a hard link, which fails if the file exists, so concurrent first opens agree on one id
+// and nobody reads a half-written file.
+func loadOrCreateID(dir string) (string, error) {
+	p := filepath.Join(dir, idFile)
+	read := func() (string, error) {
+		b, err := os.ReadFile(p)
+		if err != nil {
+			return "", err
+		}
+		if id := strings.TrimSpace(string(b)); validRegistryID.MatchString(id) {
+			return id, nil
+		}
+		return "", fmt.Errorf("registry: %s is corrupt; fix or remove it", p)
+	}
+	if id, err := read(); !errors.Is(err, os.ErrNotExist) {
+		return id, err
+	}
+	var raw [8]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return "", fmt.Errorf("registry: %w", err)
+	}
+	f, err := os.CreateTemp(dir, idFile+".*.tmp")
+	if err != nil {
+		return "", fmt.Errorf("registry: %w", err)
+	}
+	tmp := f.Name()
+	defer os.Remove(tmp)
+	_, werr := f.WriteString(hex.EncodeToString(raw[:]) + "\n")
+	if err := errors.Join(werr, f.Close()); err != nil {
+		return "", fmt.Errorf("registry: %w", err)
+	}
+	if err := os.Link(tmp, p); err != nil && !errors.Is(err, os.ErrExist) {
+		return "", fmt.Errorf("registry: %w", err)
+	}
+	return read() // ours, or the one another process linked first
 }
 
 // DefaultDir is $WORLDTREE_HOME, else the per-user state dir:
@@ -120,6 +179,37 @@ func (r *Registry) LockWorld(id string, timeout time.Duration) (func(), error) {
 		return nil, fmt.Errorf("world %s is busy (another worldtree up/down is running for it): %w", id, err)
 	}
 	return unlock, nil
+}
+
+// Dir is the registry's absolute directory.
+func (r *Registry) Dir() string { return r.dir }
+
+// Owner is the value of the dev.worldtree.home label on the Docker resources of this registry's
+// worlds: "<random registry id> <dir>". The id tells apart registries that have the same path
+// but share one Docker daemon (Docker Desktop with several WSL distros, a remote context), so
+// `gc` touches only what this registry created; the dir is there for people.
+func (r *Registry) Owner() string { return r.id + " " + r.dir }
+
+// OwnerDir returns the dir part of an Owner label value.
+func OwnerDir(owner string) string {
+	if _, dir, ok := strings.Cut(owner, " "); ok {
+		return dir
+	}
+	return owner
+}
+
+// PeekOwner returns the Owner of the registry in dir without creating anything, or "" if it
+// has no id yet.
+func PeekOwner(dir string) string {
+	dir, err := filepath.Abs(dir)
+	if err != nil {
+		return ""
+	}
+	b, err := os.ReadFile(filepath.Join(dir, idFile))
+	if id := strings.TrimSpace(string(b)); err != nil || !validRegistryID.MatchString(id) {
+		return ""
+	}
+	return strings.TrimSpace(string(b)) + " " + dir
 }
 
 // Path of the JSON state file.

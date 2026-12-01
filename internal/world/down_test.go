@@ -14,7 +14,8 @@ import (
 	"github.com/iam-mkd/WorldTree/internal/registry"
 )
 
-// fakeQuery answers `docker <args>` queries from a table keyed by the first two args.
+// fakeQuery answers `docker <args>` queries from a table keyed by the first two args, or, if
+// present, by the first two args plus the value of a leading --filter ("ps -a label=x=y").
 type fakeQuery struct {
 	answers map[string]string
 	calls   []string
@@ -25,6 +26,11 @@ func (f *fakeQuery) query(_ context.Context, args ...string) ([]byte, error) {
 	f.calls = append(f.calls, strings.Join(args, " "))
 	if f.fail != nil {
 		return nil, f.fail
+	}
+	if len(args) > 3 && args[2] == "--filter" {
+		if a, ok := f.answers[args[0]+" "+args[1]+" "+args[3]]; ok {
+			return []byte(a), nil
+		}
 	}
 	return []byte(f.answers[strings.Join(args[:2], " ")]), nil
 }
@@ -158,7 +164,7 @@ func TestDownFailureLeavesRemovingThenRetrySucceeds(t *testing.T) {
 func TestDownSweepsLabelledLeftovers(t *testing.T) {
 	u, _ := newTestUpper(t, colliding)
 	d, _, fq := newTestDowner(u.Reg)
-	fq.answers["ps -aq"] = "c1\nc2\n"
+	fq.answers["ps -a"] = "c1\nc2\n"
 	fq.answers["volume ls"] = "v1\n"
 	res, err := d.Down(context.Background(), filepath.Join(t.TempDir(), "w"))
 	if err != nil {
@@ -204,7 +210,7 @@ func TestDownDeletesContainerOwnedFilesFromAContainer(t *testing.T) {
 	}
 	gen := filepath.Join(dir, ".worldtree")
 	want := "run --rm --name " + CleanupContainer(up.ID) + " --label dev.worldtree.world=" + up.ID +
-		" --label " + LabelCleanup + "=true -v " + gen + ":/w " + CleanupImage + " find /w -mindepth 1 -delete"
+		" --label dev.worldtree.home=" + u.Reg.Owner() + " --label " + LabelCleanup + "=true -v " + gen + ":/w " + CleanupImage + " find /w -mindepth 1 -delete"
 	if len(*calls) != 2 || (*calls)[1].args != want {
 		t.Fatalf("docker calls = %v\nwant second = %q", *calls, want)
 	}

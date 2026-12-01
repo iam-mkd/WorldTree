@@ -290,3 +290,23 @@ func TestTwoDirsGetDistinctProjectsAndPorts(t *testing.T) {
 		}
 	}
 }
+
+// TestUpRefusesDirOfAnotherRegistry: one dir, one registry. A second registry on the same
+// daemon would share the compose project, and its down or gc could remove this one's world.
+func TestUpRefusesDirOfAnotherRegistry(t *testing.T) {
+	u, fd := newTestUpper(t, colliding)
+	dir := projectDir(t, "docker-compose.yml")
+	u.Query = func(_ context.Context, args ...string) ([]byte, error) {
+		if args[0] == "volume" && strings.Contains(strings.Join(args, " "), "label=dev.worldtree.world="+ID(dir)) {
+			return []byte("fedcba9876543210 /home/other/.local/state/worldtree\n"), nil
+		}
+		return nil, nil
+	}
+	_, err := u.Up(context.Background(), dir)
+	if err == nil || !strings.Contains(err.Error(), "another worldtree registry (/home/other/.local/state/worldtree)") {
+		t.Fatalf("err = %v, want refusal naming the other registry", err)
+	}
+	if len(fd.calls) != 0 || len(load(t, u.Reg).Worlds) != 0 {
+		t.Errorf("refused up had side effects: calls=%v", fd.calls)
+	}
+}

@@ -83,3 +83,48 @@
 - Accepted edge: a crash between create and start *plus* another process taking that exact port makes
   `up` keep it and fail until `worldtree down && worldtree up`.
 - Cost: a world whose port moved gets a new port for that service; `worldtree env` reflects it.
+
+## 2026-12-01 — `gc` (Day 9)
+- Orphan = (lock free) and one of: dir gone; phase `removing`; phase `creating` and never ready; labelled
+  resources this registry has no record of; resources whose registry dir no longer exists; leases of no world.
+  Differs from ARCHITECTURE's "creating past a timeout with no running containers": the world lock already
+  says whether an `up` is running (the OS drops it on kill -9), and after kill -9 containers *are* running.
+- New `ReadyAt` in the registry (kept across `Put`): `up` sets phase `creating` on every run, so a ready world
+  whose re-`up` failed looked like a crashed first `up`. A world that was ready once is never gc'd while
+  its dir exists: it may hold the agent's data.
+- New label `dev.worldtree.home="<random registry id> <registry dir>"` on every resource and the cleanup
+  container. The id (16 hex, `registry.id`, made once per registry dir) tells apart registries with the
+  same path on one shared daemon (Docker Desktop with several WSL distros); the dir is for messages. Without it a
+  `gc` with one WORLDTREE_HOME (a test run) would delete the worlds of another (the user's). Resources of
+  another existing registry are reported and left alone; so are resources with no home label (made before
+  it) whose world id this registry does not know. Unlabelled resources of a world this registry *does*
+  know are removed with it: the id is the hash of a dir this registry recorded, and before the label
+  existed there was no way to make them under another registry without sharing that dir (unsupported).
+  Cross-registry removal is not coordinated: each registry has its own locks, by design (a test home
+  must never block or see the user's).
+- Resources of a registry dir that does not exist on this machine are reported, not removed: a Docker
+  daemon can be shared (Docker Desktop with several WSL distros, a remote context), so a missing path is no
+  proof the registry is gone. (First version removed them as "deleted registry".)
+- World ids read from Docker labels are used only if they are plain [a-z0-9] (no separators, no dots): they name
+  lock files.
+- Known and accepted: a world left in `creating` by a failed re-`up` of a build older than `ReadyAt`
+  (none was released), or rewritten by such a build, looks never-ready. gc lists it before removing;
+  `--yes` is the user's call.
+  A world id with resources of two registries (the same dir used with both) is skipped entirely: compose
+  down goes by project name, which is the same in both. Checked again under the lock; the label sweep of
+  an unregistered world is filtered by its home too. Explicit `down <dir>` is unchanged (it targets a dir).
+  The gc label sweep reads each resource's home label in the listing it removes from, so it never removes
+  another registry's resource; resources with no home label count as a registered world's own (they
+  predate the label). Left open: `compose down -p` of a registered orphan goes by project name, so an `up`
+  of the same dir under a second registry starting in the same instant could lose resources. Same dir
+  under two registries is unsupported and enforced: `up` refuses a dir whose world has resources labelled
+  by another registry, and gc skips it whenever it can see it. What is left is two *first* `up`s of one
+  dir under two registries at the same instant (no shared lock, by design).
+- A registry record from before `ReadyAt` with phase `ready` gets `ReadyAt = UpdatedAt` on its next `Put`.
+- Windows: worldtree puts itself into the kill-on-close job, so docker and compose inherit it at creation
+  (assigning each child after `Start` left a window in which the compose plugin could escape).
+- `gc` re-checks each orphan under its world lock (taken without waiting) before removing it, so an `up` or
+  `down` that starts after the scan wins. Dry run unless `--yes`.
+- `docker compose` is tied to the worldtree process (Linux `Pdeathsig`, Windows job object with
+  kill-on-close): after kill -9 of worldtree, compose stopped, so it cannot recreate containers after `gc`.
+  macOS has no equivalent: documented, re-run `gc` once compose is done.

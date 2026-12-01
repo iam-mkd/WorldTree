@@ -85,6 +85,29 @@ func open(t *testing.T) *Registry {
 	return r
 }
 
+// TestRegistryIDIsStableAndUnique: the owner label tells apart two registries at one path
+// (e.g. two WSL distros sharing a Docker daemon), and survives reopening.
+func TestRegistryIDIsStableAndUnique(t *testing.T) {
+	dir := t.TempDir()
+	a, err := Open(dir)
+	must(t, err)
+	b, err := Open(dir)
+	must(t, err)
+	if a.Owner() != b.Owner() || PeekOwner(dir) != a.Owner() || OwnerDir(a.Owner()) != a.Dir() {
+		t.Errorf("owner not stable: %q %q %q", a.Owner(), b.Owner(), PeekOwner(dir))
+	}
+	other := t.TempDir()
+	if PeekOwner(other) != "" {
+		t.Errorf("PeekOwner created or invented an id")
+	}
+	must(t, os.Remove(filepath.Join(dir, "registry.id"))) // a second registry at the same path
+	c, err := Open(dir)
+	must(t, err)
+	if c.Owner() == a.Owner() || c.Dir() != a.Dir() {
+		t.Errorf("new registry at the same path has the same owner %q", c.Owner())
+	}
+}
+
 func TestEmptyRegistryLoads(t *testing.T) {
 	s, err := open(t).Load()
 	if err != nil || s.Version != SchemaVersion || len(s.Worlds) != 0 {
@@ -105,6 +128,8 @@ func TestPutKeepsCreatedAtAndRemoveReleasesLeases(t *testing.T) {
 		return err
 	}))
 	must(t, r.Update(func(s *State) error {
+		s.Put(World{ID: "a", Phase: Ready, ReadyAt: t0}, t0.Add(time.Minute))
+		s.Put(World{ID: "a", Phase: Creating}, t0.Add(time.Minute)) // a later `up` that fails
 		s.Put(World{ID: "a", Phase: Ready}, t0.Add(time.Minute))
 		s.Remove("b")
 		s.Remove("never-existed")
@@ -113,7 +138,7 @@ func TestPutKeepsCreatedAtAndRemoveReleasesLeases(t *testing.T) {
 	s, err := r.Load()
 	must(t, err)
 	a := s.Worlds["a"]
-	if a.Phase != Ready || !a.CreatedAt.Equal(t0) || !a.UpdatedAt.Equal(t0.Add(time.Minute)) {
+	if a.Phase != Ready || !a.CreatedAt.Equal(t0) || !a.UpdatedAt.Equal(t0.Add(time.Minute)) || !a.ReadyAt.Equal(t0) {
 		t.Errorf("world a = %+v", a)
 	}
 	if _, ok := s.Worlds["b"]; ok || len(s.Leases) != 2 {

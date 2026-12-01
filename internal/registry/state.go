@@ -7,10 +7,16 @@ import (
 	"github.com/iam-mkd/WorldTree/internal/ports"
 )
 
-// Put inserts or updates a world, keeping its CreatedAt.
+// Put inserts or updates a world, keeping its CreatedAt, and its ReadyAt unless w sets one.
 func (s *State) Put(w World, now time.Time) {
 	if old, ok := s.Worlds[w.ID]; ok {
 		w.CreatedAt = old.CreatedAt
+		if w.ReadyAt.IsZero() {
+			w.ReadyAt = old.ReadyAt
+			if w.ReadyAt.IsZero() && old.Phase == Ready {
+				w.ReadyAt = old.UpdatedAt // a record from before ReadyAt existed: it was ready then
+			}
+		}
 	} else {
 		w.CreatedAt = now
 	}

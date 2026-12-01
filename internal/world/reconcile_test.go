@@ -133,7 +133,7 @@ func TestUpOwnPortsFollowContainerState(t *testing.T) {
 				switch {
 				case strings.Contains(call, LabelCleanup):
 					return nil, nil // no cleanup container
-				case args[0] == "ps":
+				case args[0] == "ps" && args[1] == "-aq":
 					return []byte("c1\n"), nil
 				case args[0] == "inspect":
 					return []byte(state + " " + strconv.Itoa(port) + "\n"), nil
