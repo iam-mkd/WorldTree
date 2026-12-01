@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/url"
@@ -508,6 +509,7 @@ func (d *Doctor) prove(ctx context.Context, kind, urlVar string, live []*liveWor
 		w     *liveWorld
 		s     Sentinel
 		token string
+		url   string // verified endpoint, for a fresh connection at cleanup
 	}
 	var ts []target
 	var checks []Check
@@ -548,7 +550,7 @@ func (d *Doctor) prove(ctx context.Context, kind, urlVar string, live []*liveWor
 			fail(lw.ID, "writing sentinel: "+err.Error())
 			continue
 		}
-		t := target{lw, s, token}
+		t := target{lw, s, token, u}
 		ts = append(ts, t)
 		if ok, err := has(t, token); err != nil {
 			fail(lw.ID, "reading back sentinel: "+err.Error())
@@ -587,13 +589,24 @@ func (d *Doctor) prove(ctx context.Context, kind, urlVar string, live []*liveWor
 		}
 	}
 	// Clean up even if ctx was cancelled, each with its own budget; the Redis key expires anyway.
+	// A connection broken by an interrupted exchange cannot be reused, so a failed removal is
+	// retried once on a fresh connection to the same (verified) endpoint.
 	for _, t := range ts {
 		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), sentinelTimeout)
-		if err := t.s.Drop(cctx, t.token); err != nil {
+		err := t.s.Drop(cctx, t.token)
+		t.s.Close()
+		if err != nil {
+			if s, oerr := d.Open(cctx, kind, t.url); oerr != nil {
+				err = errors.Join(err, oerr)
+			} else {
+				err = s.Drop(cctx, t.token)
+				s.Close()
+			}
+		}
+		if err != nil {
 			fail(t.w.ID, fmt.Sprintf("could not remove sentinel %s: %v", t.token, err))
 		}
 		cancel()
-		t.s.Close()
 	}
 	return checks, pairs
 }

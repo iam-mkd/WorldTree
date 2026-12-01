@@ -469,3 +469,33 @@ func TestDoctorProvesOnlyAtTheVerifiedEndpoint(t *testing.T) {
 		t.Fatalf("opened %d, checks %+v; want no connection to an unverified endpoint", opened, checks)
 	}
 }
+
+// brokenDrop is a connection that an interrupted exchange left unusable: its Drop fails.
+type brokenDrop struct{ fakeSentinel }
+
+func (brokenDrop) Drop(context.Context, string) error { return errors.New("connection unusable") }
+
+func TestDoctorRemovesSentinelOnAFreshConnectionAfterAFailedDrop(t *testing.T) {
+	f := newDoctorFixture(t)
+	open := f.d.Open
+	opens := map[string]int{}
+	f.d.Open = func(ctx context.Context, kind, url string) (Sentinel, error) {
+		s, err := open(ctx, kind, url)
+		if opens[url]++; opens[url] == 1 && kind == CheckRedis {
+			return brokenDrop{s.(fakeSentinel)}, err
+		}
+		return s, err
+	}
+	rep := f.run(t)
+	if !rep.OK {
+		t.Fatalf("cleanup on a fresh connection should succeed: %+v", rep.Failed())
+	}
+	for u, s := range f.stores {
+		if len(s.tokens) != 0 {
+			t.Errorf("sentinel left in %s: %v", u, s.tokens)
+		}
+		if want := map[bool]int{true: 2, false: 1}[strings.HasPrefix(u, "redis:")]; opens[u] != want {
+			t.Errorf("%s opened %d times, want %d", u, opens[u], want)
+		}
+	}
+}
