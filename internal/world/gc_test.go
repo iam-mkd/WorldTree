@@ -141,7 +141,8 @@ func TestGCCollectSweepsUnregisteredByLabel(t *testing.T) {
 		t.Fatal(err)
 	}
 	d, calls, fq := newTestDowner(reg)
-	fq.answers["ps -aq"] = "c1\n"
+	// c9 is another registry's container for the same id, created after Collect's ownership check.
+	fq.answers["ps -a label=dev.worldtree.world=unreg001"] = "c1\t" + reg.Dir() + "\nc9\t" + t.TempDir() + "\n"
 	if _, err := d.Collect(context.Background(), Orphan{ID: "unreg001", Reason: ReasonUnregistered}); err != nil {
 		t.Fatal(err)
 	}
@@ -149,9 +150,14 @@ func TestGCCollectSweepsUnregisteredByLabel(t *testing.T) {
 		t.Errorf("compose was run for a world without a known project: %v", *calls)
 	}
 	joined := strings.Join(fq.calls, "\n")
-	if !strings.Contains(joined, "ps -aq --filter label=dev.worldtree.world=unreg001 --filter label=dev.worldtree.home="+reg.Dir()) ||
-		!strings.Contains(joined, "rm -f c1") {
-		t.Errorf("no home-scoped label sweep of unreg001:\n%s", joined)
+	removed := ""
+	for _, c := range fq.calls {
+		if strings.HasPrefix(c, "rm -f ") {
+			removed = c
+		}
+	}
+	if removed != "rm -f c1" {
+		t.Errorf("sweep of unreg001 must remove c1 and only c1:\n%s", joined)
 	}
 }
 

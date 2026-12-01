@@ -178,7 +178,8 @@ func (d *Downer) Collect(ctx context.Context, o Orphan) (*DownResult, error) {
 		if !owns(hs, mine, true) {
 			return nil, ErrShared
 		}
-		return d.remove(ctx, o.ID, w.Dir, w.Project, "")
+		// compose down goes by project name; the sweep by label is limited to this registry.
+		return d.remove(ctx, o.ID, w.Dir, w.Project, func(h string) bool { return h == mine || h == "" })
 	}
 	if o.Reason == ReasonLeasesOnly { // nothing in Docker: only release the leases
 		if len(hs) > 0 {
@@ -202,7 +203,7 @@ func (d *Downer) Collect(ctx context.Context, o Orphan) (*DownResult, error) {
 	if !owns(hs, owner, false) {
 		return nil, ErrShared
 	}
-	return d.remove(ctx, o.ID, "", "", owner)
+	return d.remove(ctx, o.ID, "", "", func(h string) bool { return h == owner })
 }
 
 func (d *Downer) lockFree(id string) bool {

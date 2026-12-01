@@ -67,14 +67,14 @@ func (d *Downer) Down(ctx context.Context, absDir string) (*DownResult, error) {
 		return nil, err
 	}
 	defer unlock()
-	return d.remove(ctx, id, absDir, ProjectName(filepath.Base(absDir), id), "")
+	return d.remove(ctx, id, absDir, ProjectName(filepath.Base(absDir), id), nil)
 }
 
 // remove is Down without the world lock, which the caller holds. project is used if the
 // world has no registry record ("": skip compose down, the label sweep alone removes it);
-// dir is the world dir ("" if unknown: its .worldtree is kept); home, if set, limits the label
-// sweep to resources of that registry.
-func (d *Downer) remove(ctx context.Context, id, dir, project, home string) (*DownResult, error) {
+// dir is the world dir ("" if unknown: its .worldtree is kept); owned, if set, limits the label
+// sweep to resources whose dev.worldtree.home label it accepts.
+func (d *Downer) remove(ctx context.Context, id, dir, project string, owned func(home string) bool) (*DownResult, error) {
 	res := &DownResult{ID: id, Project: project}
 	err := d.Reg.Update(func(s *registry.State) error {
 		w, ok := s.Worlds[id]
@@ -102,7 +102,7 @@ func (d *Downer) remove(ctx context.Context, id, dir, project, home string) (*Do
 				res.Project, id, registry.Removing, err)
 		}
 	}
-	n, err := d.sweep(ctx, id, home)
+	n, err := d.sweep(ctx, id, owned)
 	res.Swept = n
 	if err != nil {
 		return nil, err
@@ -183,19 +183,18 @@ func ensureNoCleanup(ctx context.Context, query func(ctx context.Context, args .
 
 // sweep removes resources labelled with the world id that compose down did not, such as
 // containers started outside compose with the label, or resources of a renamed project.
-// A non-empty home limits it to resources labelled with that registry dir.
-func (d *Downer) sweep(ctx context.Context, id, home string) (int, error) {
-	filters := []string{"--filter", "label=" + compose.LabelWorld + "=" + id}
-	if home != "" {
-		filters = append(filters, "--filter", "label="+compose.LabelHome+"="+home)
-	}
+// A non-nil owned limits it to resources whose home label it accepts (`gc`: never another
+// registry's); the label is read in the same listing that the removal acts on.
+func (d *Downer) sweep(ctx context.Context, id string, owned func(home string) bool) (int, error) {
+	filter := "label=" + compose.LabelWorld + "=" + id
+	format := "\t{{.Label \"" + compose.LabelHome + "\"}}"
 	kinds := []struct {
 		list []string
 		rm   []string
 	}{
-		{append([]string{"ps", "-aq"}, filters...), []string{"rm", "-f"}},
-		{append([]string{"volume", "ls", "-q"}, filters...), []string{"volume", "rm", "-f"}},
-		{append([]string{"network", "ls", "-q"}, filters...), []string{"network", "rm"}},
+		{[]string{"ps", "-a", "--filter", filter, "--format", "{{.ID}}" + format}, []string{"rm", "-f"}},
+		{[]string{"volume", "ls", "--filter", filter, "--format", "{{.Name}}" + format}, []string{"volume", "rm", "-f"}},
+		{[]string{"network", "ls", "--filter", filter, "--format", "{{.ID}}" + format}, []string{"network", "rm"}},
 	}
 	total := 0
 	for _, k := range kinds { // containers first: volumes and networks in use cannot be removed
@@ -203,7 +202,13 @@ func (d *Downer) sweep(ctx context.Context, id, home string) (int, error) {
 		if err != nil {
 			return total, err
 		}
-		ids := strings.Fields(string(out))
+		var ids []string
+		for _, line := range strings.Split(string(out), "\n") {
+			name, home, _ := strings.Cut(strings.TrimRight(line, "\r"), "\t")
+			if name = strings.TrimSpace(name); name != "" && (owned == nil || owned(strings.TrimSpace(home))) {
+				ids = append(ids, name)
+			}
+		}
 		if len(ids) == 0 {
 			continue
 		}

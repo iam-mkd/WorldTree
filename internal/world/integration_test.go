@@ -499,6 +499,7 @@ func TestIntegrationGCAfterKill9MidUp(t *testing.T) {
 	for i := 0; i < 3000 && !created; i++ { // up to 5 min (first run builds the image)
 		select {
 		case err := <-exited:
+			waited = true
 			t.Fatalf("up exited before the kill: %v", err)
 		default:
 		}
