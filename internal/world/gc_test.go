@@ -1,0 +1,203 @@
+package world
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/iam-mkd/WorldTree/internal/registry"
+)
+
+// TestGCFindsOrphansAndLeavesTheRest covers every row of the registry x Docker x filesystem join.
+func TestGCFindsOrphansAndLeavesTheRest(t *testing.T) {
+	reg, err := registry.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	live := t.TempDir()
+	gone := filepath.Join(t.TempDir(), "deleted-worktree")
+	otherHome := t.TempDir()
+	once := time.Unix(100, 0)
+	worlds := []registry.World{
+		{ID: "ready001", Dir: live, Phase: registry.Ready, ReadyAt: once},
+		{ID: "retry001", Dir: live, Phase: registry.Creating, ReadyAt: once}, // re-up failed: keep its data
+		{ID: "busy0001", Dir: live, Phase: registry.Creating},                // an `up` is running
+		{ID: "never001", Dir: live, Phase: registry.Creating},
+		{ID: "remov001", Dir: live, Phase: registry.Removing},
+		{ID: "gone0001", Dir: gone, Phase: registry.Ready, ReadyAt: once},
+	}
+	err = reg.Update(func(s *registry.State) error {
+		for _, w := range worlds {
+			s.Put(w, once)
+		}
+		s.Leases = append(s.Leases, registry.Lease{Port: 20001, World: "stray001", Key: "db/0.0.0.0/5432/tcp"})
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	unlock, err := reg.LockWorld("busy0001", time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+
+	d, _, fq := newTestDowner(reg)
+	fq.answers["ps -a"] = "ready001\t" + reg.Dir() + "\n" +
+		"unreg001\t" + reg.Dir() + "\n" +
+		"oldhome1\t" + filepath.Join(t.TempDir(), "removed-home") + "\n" +
+		"otherhm1\t" + otherHome + "\n" +
+		"nolabel1\t\n"
+	fq.answers["volume ls"] = "unreg001\t" + reg.Dir() + "\n"
+
+	scan, err := d.Orphans(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, o := range scan.Orphans {
+		got[o.ID] = o.Reason
+	}
+	want := map[string]string{
+		"never001": ReasonUpNeverReady,
+		"remov001": ReasonDownCut,
+		"gone0001": ReasonDirGone,
+		"unreg001": ReasonUnregistered,
+		"oldhome1": ReasonHomeGone,
+		"stray001": ReasonLeasesOnly,
+	}
+	if len(got) != len(want) {
+		t.Errorf("orphans = %v, want %v", got, want)
+	}
+	for id, r := range want {
+		if got[id] != r {
+			t.Errorf("%s: reason %q, want %q", id, got[id], r)
+		}
+	}
+	if strings.Join(scan.OtherHomes, ",") != otherHome {
+		t.Errorf("other homes = %v, want [%s]", scan.OtherHomes, otherHome)
+	}
+	if strings.Join(scan.Unlabelled, ",") != "nolabel1" {
+		t.Errorf("unlabelled = %v, want [nolabel1]", scan.Unlabelled)
+	}
+	if n := len(load(t, reg).Worlds); n != len(worlds) {
+		t.Errorf("scan changed the registry: %d worlds, want %d", n, len(worlds))
+	}
+}
+
+func TestGCCollectRemovesWorldOfDeletedDir(t *testing.T) {
+	u, _ := newTestUpper(t, colliding)
+	dir := projectDir(t, "docker-compose.yml")
+	up, err := u.Up(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	d, calls, _ := newTestDowner(u.Reg)
+	scan, err := d.Orphans(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(scan.Orphans) != 1 || scan.Orphans[0].Reason != ReasonDirGone {
+		t.Fatalf("orphans = %+v, want the world of the deleted dir", scan.Orphans)
+	}
+	if _, err := d.Collect(context.Background(), scan.Orphans[0]); err != nil {
+		t.Fatal(err)
+	}
+	if st := load(t, u.Reg); len(st.Worlds) != 0 || len(st.Leases) != 0 {
+		t.Errorf("registry after gc = %+v, want empty", st)
+	}
+	if len(*calls) != 1 || !strings.Contains((*calls)[0].args, "compose -p "+up.Project+" down -v") {
+		t.Errorf("docker calls = %v, want compose down of %s", *calls, up.Project)
+	}
+}
+
+func TestGCCollectSweepsUnregisteredByLabel(t *testing.T) {
+	reg, err := registry.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, calls, fq := newTestDowner(reg)
+	fq.answers["ps -aq"] = "c1\n"
+	if _, err := d.Collect(context.Background(), Orphan{ID: "unreg001", Reason: ReasonUnregistered}); err != nil {
+		t.Fatal(err)
+	}
+	if len(*calls) != 0 {
+		t.Errorf("compose was run for a world without a known project: %v", *calls)
+	}
+	joined := strings.Join(fq.calls, "\n")
+	if !strings.Contains(joined, "label=dev.worldtree.world=unreg001") || !strings.Contains(joined, "rm -f c1") {
+		t.Errorf("no label sweep of unreg001:\n%s", joined)
+	}
+}
+
+// TestGCCollectRechecksUnderTheLock: what changed between the scan and the removal wins.
+func TestGCCollectRechecksUnderTheLock(t *testing.T) {
+	u, fd := newTestUpper(t, colliding)
+	dir := projectDir(t, "docker-compose.yml")
+	fd.fail = errors.New("compose failed")
+	if _, err := u.Up(context.Background(), dir); err == nil {
+		t.Fatal("want failed up")
+	}
+	d, calls, _ := newTestDowner(u.Reg)
+	scan, err := d.Orphans(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(scan.Orphans) != 1 || scan.Orphans[0].Reason != ReasonUpNeverReady {
+		t.Fatalf("orphans = %+v, want the never-ready world", scan.Orphans)
+	}
+	o := scan.Orphans[0]
+
+	unlock, err := u.Reg.LockWorld(o.ID, time.Second) // an `up` started meanwhile
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Collect(context.Background(), o); !errors.Is(err, ErrBusy) {
+		t.Errorf("busy world: err = %v, want ErrBusy", err)
+	}
+	unlock()
+
+	fd.fail = nil
+	if _, err := u.Up(context.Background(), dir); err != nil { // ... and finished
+		t.Fatal(err)
+	}
+	if _, err := d.Collect(context.Background(), o); !errors.Is(err, ErrNotOrphan) {
+		t.Errorf("ready world: err = %v, want ErrNotOrphan", err)
+	}
+	if len(*calls) != 0 || load(t, u.Reg).Worlds[o.ID] == nil {
+		t.Errorf("gc touched a live world: calls = %v", *calls)
+	}
+}
+
+// TestGCKeepsWorldWhoseReUpFailed: a world that was ready once is not garbage when a later
+// `up` fails (phase creating): it may hold the agent's data.
+func TestGCKeepsWorldWhoseReUpFailed(t *testing.T) {
+	u, fd := newTestUpper(t, colliding)
+	dir := projectDir(t, "docker-compose.yml")
+	if _, err := u.Up(context.Background(), dir); err != nil {
+		t.Fatal(err)
+	}
+	fd.fail = errors.New("compose failed")
+	if _, err := u.Up(context.Background(), dir); err == nil {
+		t.Fatal("want failed re-up")
+	}
+	w := load(t, u.Reg).Worlds[ID(dir)]
+	if w.Phase != registry.Creating || w.ReadyAt.IsZero() {
+		t.Fatalf("after failed re-up: %+v, want creating with ReadyAt kept", w)
+	}
+	d, _, _ := newTestDowner(u.Reg)
+	scan, err := d.Orphans(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(scan.Orphans) != 0 {
+		t.Errorf("orphans = %+v, want none", scan.Orphans)
+	}
+}

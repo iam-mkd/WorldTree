@@ -120,6 +120,9 @@ func portNode(e portEntry, leases map[string]int) *yaml.Node {
 func (p *Plan) labels() *yaml.Node {
 	m := mapping()
 	add(m, LabelWorld, str(p.opts.WorldID))
+	if p.opts.Home != "" {
+		add(m, LabelHome, str(p.opts.Home))
+	}
 	return m
 }
 

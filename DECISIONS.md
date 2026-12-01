@@ -83,3 +83,20 @@
 - Accepted edge: a crash between create and start *plus* another process taking that exact port makes
   `up` keep it and fail until `worldtree down && worldtree up`.
 - Cost: a world whose port moved gets a new port for that service; `worldtree env` reflects it.
+
+## 2026-12-01 — `gc` (Day 9)
+- Orphan = (lock free) and one of: dir gone; phase `removing`; phase `creating` and never ready; labelled
+  resources this registry has no record of; resources whose registry dir no longer exists; leases of no world.
+  Differs from ARCHITECTURE's "creating past a timeout with no running containers": the world lock already
+  says whether an `up` is running (the OS drops it on kill -9), and after kill -9 containers *are* running.
+- New `ReadyAt` in the registry (kept across `Put`): `up` sets phase `creating` on every run, so a ready world
+  whose re-`up` failed looked like a crashed first `up`. A world that was ready once is never gc'd while
+  its dir exists: it may hold the agent's data.
+- New label `dev.worldtree.home=<registry dir>` on every resource and the cleanup container. Without it a
+  `gc` with one WORLDTREE_HOME (a test run) would delete the worlds of another (the user's). Resources of
+  another existing registry, or with no home label (made before this), are reported and left alone.
+- `gc` re-checks each orphan under its world lock (taken without waiting) before removing it, so an `up` or
+  `down` that starts after the scan wins. Dry run unless `--yes`.
+- `docker compose` is tied to the worldtree process (Linux `Pdeathsig`, Windows job object with
+  kill-on-close): after kill -9 of worldtree, compose stopped, so it cannot recreate containers after `gc`.
+  macOS has no equivalent: documented, re-run `gc` once compose is done.

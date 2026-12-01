@@ -105,6 +105,8 @@ func TestPutKeepsCreatedAtAndRemoveReleasesLeases(t *testing.T) {
 		return err
 	}))
 	must(t, r.Update(func(s *State) error {
+		s.Put(World{ID: "a", Phase: Ready, ReadyAt: t0}, t0.Add(time.Minute))
+		s.Put(World{ID: "a", Phase: Creating}, t0.Add(time.Minute)) // a later `up` that fails
 		s.Put(World{ID: "a", Phase: Ready}, t0.Add(time.Minute))
 		s.Remove("b")
 		s.Remove("never-existed")
@@ -113,7 +115,7 @@ func TestPutKeepsCreatedAtAndRemoveReleasesLeases(t *testing.T) {
 	s, err := r.Load()
 	must(t, err)
 	a := s.Worlds["a"]
-	if a.Phase != Ready || !a.CreatedAt.Equal(t0) || !a.UpdatedAt.Equal(t0.Add(time.Minute)) {
+	if a.Phase != Ready || !a.CreatedAt.Equal(t0) || !a.UpdatedAt.Equal(t0.Add(time.Minute)) || !a.ReadyAt.Equal(t0) {
 		t.Errorf("world a = %+v", a)
 	}
 	if _, ok := s.Worlds["b"]; ok || len(s.Leases) != 2 {

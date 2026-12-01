@@ -38,9 +38,10 @@ type Analysis struct {
 // Loader runs `docker compose config` for dir with exactly files (compose.LoadConfig).
 type Loader func(ctx context.Context, dir string, files []string) ([]byte, error)
 
-// Analyse resolves the compose files of absDir once, then loads and analyses them. load
-// needs the compose CLI but creates nothing in Docker.
-func Analyse(ctx context.Context, absDir string, load Loader) (*Analysis, error) {
+// Analyse resolves the compose files of absDir once, then loads and analyses them. home is
+// the registry dir the world belongs to (compose.Options.Home). load needs the compose CLI
+// but creates nothing in Docker.
+func Analyse(ctx context.Context, absDir, home string, load Loader) (*Analysis, error) {
 	files, err := compose.DefaultFiles(absDir)
 	if err != nil {
 		return nil, err
@@ -56,7 +57,7 @@ func Analyse(ctx context.Context, absDir string, load Loader) (*Analysis, error)
 	id := ID(absDir)
 	project := ProjectName(filepath.Base(absDir), id)
 	plan, err := compose.NewPlan(cfg, compose.Options{
-		WorldID: id, Project: project, ProjectDir: absDir, IsFile: isFile,
+		WorldID: id, Home: home, Project: project, ProjectDir: absDir, IsFile: isFile,
 	})
 	if err != nil {
 		return nil, err
@@ -171,7 +172,7 @@ func (u *Upper) Up(ctx context.Context, absDir string) (*UpResult, error) {
 		return nil, err
 	}
 
-	a, err := Analyse(ctx, absDir, u.Load)
+	a, err := Analyse(ctx, absDir, u.Reg.Dir(), u.Load)
 	if err != nil {
 		return nil, err
 	}
@@ -265,6 +266,7 @@ func (u *Upper) Up(ctx context.Context, absDir string) (*UpResult, error) {
 		}
 		cp := *w
 		cp.Phase = registry.Ready
+		cp.ReadyAt = u.Now()
 		s.Put(cp, u.Now())
 		return nil
 	})
@@ -309,7 +311,10 @@ func runDocker(ctx context.Context, dir string, log io.Writer, args ...string) e
 	cmd := exec.CommandContext(ctx, "docker", args...)
 	cmd.Dir = dir
 	cmd.Stdout, cmd.Stderr = log, log
-	return cmd.Run()
+	if err := startTied(cmd); err != nil {
+		return err
+	}
+	return cmd.Wait()
 }
 
 func isFile(p string) bool {

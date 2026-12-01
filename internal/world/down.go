@@ -67,9 +67,15 @@ func (d *Downer) Down(ctx context.Context, absDir string) (*DownResult, error) {
 		return nil, err
 	}
 	defer unlock()
+	return d.remove(ctx, id, absDir, ProjectName(filepath.Base(absDir), id))
+}
 
-	res := &DownResult{ID: id, Project: ProjectName(filepath.Base(absDir), id)}
-	err = d.Reg.Update(func(s *registry.State) error {
+// remove is Down without the world lock, which the caller holds. project is used if the
+// world has no registry record ("": skip compose down, the label sweep alone removes it);
+// dir is the world dir ("" if unknown: its .worldtree is kept).
+func (d *Downer) remove(ctx context.Context, id, dir, project string) (*DownResult, error) {
+	res := &DownResult{ID: id, Project: project}
+	err := d.Reg.Update(func(s *registry.State) error {
 		w, ok := s.Worlds[id]
 		if !ok {
 			return nil
@@ -89,9 +95,11 @@ func (d *Downer) Down(ctx context.Context, absDir string) (*DownResult, error) {
 
 	// The registry dir holds no compose file, so compose cannot pick up the user's.
 	neutral := filepath.Dir(d.Reg.Path())
-	if err := d.Run(ctx, neutral, d.Log, "compose", "-p", res.Project, "down", "-v", "--remove-orphans"); err != nil {
-		return nil, fmt.Errorf("docker compose down for %s failed; world %s left in phase %q (re-run `worldtree down`): %w",
-			res.Project, id, registry.Removing, err)
+	if res.Project != "" { // unknown for an unregistered world found by `gc`: the sweep does it
+		if err := d.Run(ctx, neutral, d.Log, "compose", "-p", res.Project, "down", "-v", "--remove-orphans"); err != nil {
+			return nil, fmt.Errorf("docker compose down for %s failed; world %s left in phase %q (re-run `worldtree down`): %w",
+				res.Project, id, registry.Removing, err)
+		}
 	}
 	n, err := d.sweep(ctx, id)
 	res.Swept = n
@@ -99,10 +107,12 @@ func (d *Downer) Down(ctx context.Context, absDir string) (*DownResult, error) {
 		return nil, err
 	}
 
-	gen := filepath.Join(absDir, filepath.Dir(filepath.FromSlash(OverridePath)))
-	if err := d.removeGenerated(ctx, id, gen, neutral); err != nil {
-		return nil, fmt.Errorf("removing %s failed; world %s left in phase %q with its leases (re-run `worldtree down`): %w",
-			gen, id, registry.Removing, err)
+	if dir != "" {
+		gen := filepath.Join(dir, filepath.Dir(filepath.FromSlash(OverridePath)))
+		if err := d.removeGenerated(ctx, id, gen, neutral); err != nil {
+			return nil, fmt.Errorf("removing %s failed; world %s left in phase %q with its leases (re-run `worldtree down`): %w",
+				gen, id, registry.Removing, err)
+		}
 	}
 	if err := d.Reg.Update(func(s *registry.State) error { s.Remove(id); return nil }); err != nil {
 		return nil, err
@@ -125,7 +135,7 @@ func (d *Downer) removeGenerated(ctx context.Context, id, gen, neutral string) e
 	}
 	fmt.Fprintf(d.Log, "%s holds files owned by a container user; deleting them from a %s container\n", gen, CleanupImage)
 	if rerr := d.Run(ctx, neutral, d.Log, "run", "--rm", "--name", CleanupContainer(id),
-		"--label", compose.LabelWorld+"="+id, "--label", LabelCleanup+"=true",
+		"--label", compose.LabelWorld+"="+id, "--label", compose.LabelHome+"="+d.Reg.Dir(), "--label", LabelCleanup+"=true",
 		"-v", gen+":/w", CleanupImage, "find", "/w", "-mindepth", "1", "-delete"); rerr != nil {
 		// The docker client may have been killed (cancelled ctx) while the container keeps
 		// running: make sure it is gone before the world lock is released, even if ctx is cancelled.

@@ -204,7 +204,7 @@ func TestDownDeletesContainerOwnedFilesFromAContainer(t *testing.T) {
 	}
 	gen := filepath.Join(dir, ".worldtree")
 	want := "run --rm --name " + CleanupContainer(up.ID) + " --label dev.worldtree.world=" + up.ID +
-		" --label " + LabelCleanup + "=true -v " + gen + ":/w " + CleanupImage + " find /w -mindepth 1 -delete"
+		" --label dev.worldtree.home=" + u.Reg.Dir() + " --label " + LabelCleanup + "=true -v " + gen + ":/w " + CleanupImage + " find /w -mindepth 1 -delete"
 	if len(*calls) != 2 || (*calls)[1].args != want {
 		t.Fatalf("docker calls = %v\nwant second = %q", *calls, want)
 	}

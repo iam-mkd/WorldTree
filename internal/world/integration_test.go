@@ -19,6 +19,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -421,4 +422,125 @@ func TestIntegrationDownRemovesContainerOwnedBindData(t *testing.T) {
 		t.Error("on Linux as non-root, down should have needed the cleanup container (fallback not exercised)")
 	}
 	t.Logf("cleanup-container fallback used: %v (GOOS=%s)", fallback, runtime.GOOS)
+}
+
+// buildWorldtree builds the worldtree binary for tests that need a real process to kill.
+func buildWorldtree(t *testing.T) string {
+	t.Helper()
+	bin := filepath.Join(t.TempDir(), "worldtree")
+	if runtime.GOOS == "windows" {
+		bin += ".exe"
+	}
+	out, err := exec.Command("go", "build", "-o", bin, filepath.Join("..", "..", "cmd", "worldtree")).CombinedOutput()
+	if err != nil {
+		t.Fatalf("go build: %v\n%s", err, out)
+	}
+	return bin
+}
+
+// worldtree runs the binary against the harness registry.
+func (h *harness) worldtree(bin string, args ...string) string {
+	h.t.Helper()
+	cmd := exec.Command(bin, args...)
+	cmd.Env = append(os.Environ(), "WORLDTREE_HOME="+h.reg.Dir())
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		h.t.Fatalf("worldtree %v: %v\n%s", args, err, out)
+	}
+	return string(out)
+}
+
+// assertGone checks that nothing of world id is left, also a while later: a `docker compose up`
+// that outlived the killed worldtree would go on creating containers.
+func (h *harness) assertGone(id string) {
+	h.t.Helper()
+	const none = "ps=0 volume=0 network=0"
+	for i := 0; i < 2; i++ {
+		if got := h.labelled(id); got != none {
+			h.t.Fatalf("labelled resources of %s after gc: %s, want %s", id, got, none)
+		}
+		if st := load(h.t, h.reg); len(st.Worlds) != 0 || len(st.Leases) != 0 {
+			h.t.Fatalf("registry after gc: %+v, want empty (lease freed)", st)
+		}
+		if i == 0 {
+			time.Sleep(15 * time.Second)
+		}
+	}
+}
+
+// TestIntegrationGCAfterKill9MidUp: the worldtree process is killed (SIGKILL / TerminateProcess)
+// while `docker compose up` is creating the world; `gc --yes` must leave nothing behind.
+func TestIntegrationGCAfterKill9MidUp(t *testing.T) {
+	h := newHarness(t)
+	bin := buildWorldtree(t)
+	dir := filepath.Join(t.TempDir(), "killed")
+	copyDir(t, filepath.Join("..", "..", "testdata", "compose", "spring-notes"), dir)
+	id := ID(dir)
+	t.Cleanup(func() { _, _ = NewDowner(h.reg, h.log).Down(context.Background(), dir) })
+
+	up := exec.Command(bin, "up", dir)
+	up.Env = append(os.Environ(), "WORLDTREE_HOME="+h.reg.Dir())
+	up.Stdout, up.Stderr = h.log, h.log
+	if err := up.Start(); err != nil {
+		t.Fatal(err)
+	}
+	exited := make(chan error, 1)
+	go func() { exited <- up.Wait() }()
+	created := false
+	for i := 0; i < 3000 && !created; i++ { // up to 5 min (first run builds the image)
+		select {
+		case err := <-exited:
+			t.Fatalf("up exited before the kill: %v", err)
+		default:
+		}
+		out, _ := queryDocker(context.Background(), "ps", "-aq", "--filter", "label="+compose.LabelWorld+"="+id)
+		created = len(strings.Fields(string(out))) > 0
+		if !created {
+			time.Sleep(100 * time.Millisecond)
+		}
+	}
+	if !created {
+		t.Fatal("no container of the world appeared")
+	}
+	if err := up.Process.Kill(); err != nil {
+		t.Fatalf("kill -9: %v", err)
+	}
+	<-exited
+
+	if w := load(t, h.reg).Worlds[id]; w == nil || w.Phase != registry.Creating {
+		t.Fatalf("after kill -9: world = %+v, want phase creating", w)
+	}
+	dry := h.worldtree(bin, "gc")
+	if !strings.Contains(dry, id) || !strings.Contains(dry, ReasonUpNeverReady) || !strings.Contains(dry, "Nothing removed") {
+		t.Fatalf("gc dry run does not list the killed world:\n%s", dry)
+	}
+	if load(t, h.reg).Worlds[id] == nil {
+		t.Fatal("gc dry run changed the registry")
+	}
+	out := h.worldtree(bin, "gc", "--yes")
+	if !strings.Contains(out, "removed "+id) {
+		t.Fatalf("gc --yes did not remove %s:\n%s", id, out)
+	}
+	h.assertGone(id)
+}
+
+// TestIntegrationGCAfterWorldDirDeleted: the worktree is deleted under a running world.
+func TestIntegrationGCAfterWorldDirDeleted(t *testing.T) {
+	h := newHarness(t)
+	bin := buildWorldtree(t)
+	dir := filepath.Join(t.TempDir(), "deleted")
+	copyDir(t, filepath.Join("..", "..", "testdata", "compose", "spring-notes"), dir)
+	t.Cleanup(func() { _, _ = NewDowner(h.reg, h.log).Down(context.Background(), dir) })
+	res, err := NewUpper(h.reg, h.log).Up(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatalf("rm -rf world dir: %v", err)
+	}
+	out := h.worldtree(bin, "gc", "--yes")
+	if !strings.Contains(out, ReasonDirGone) || !strings.Contains(out, "removed "+res.ID) {
+		t.Fatalf("gc --yes did not remove the world of the deleted dir:\n%s", out)
+	}
+	h.assertGone(res.ID)
 }

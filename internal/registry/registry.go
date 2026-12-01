@@ -42,6 +42,10 @@ type World struct {
 	Phase     Phase     `json:"phase"`
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
+	// ReadyAt is when `up` last brought the world to ready; zero if it never got there.
+	// A later failed `up` sets Phase back to creating but keeps ReadyAt, so `gc` can tell a
+	// world that once worked (keep: it may hold data) from an `up` that never finished.
+	ReadyAt time.Time `json:"ready_at,omitzero"`
 }
 
 // Lease reserves one host port for one world. Key identifies what it is for
@@ -70,6 +74,10 @@ type Registry struct {
 
 // Open returns the registry in dir, creating dir if needed.
 func Open(dir string) (*Registry, error) {
+	dir, err := filepath.Abs(dir)
+	if err != nil {
+		return nil, fmt.Errorf("registry: %w", err)
+	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, fmt.Errorf("registry: %w", err)
 	}
@@ -121,6 +129,10 @@ func (r *Registry) LockWorld(id string, timeout time.Duration) (func(), error) {
 	}
 	return unlock, nil
 }
+
+// Dir is the registry's absolute directory. Docker resources of its worlds carry it in the
+// dev.worldtree.home label, so `gc` touches only what this registry created.
+func (r *Registry) Dir() string { return r.dir }
 
 // Path of the JSON state file.
 func (r *Registry) Path() string { return filepath.Join(r.dir, "registry.json") }
