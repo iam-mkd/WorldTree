@@ -94,7 +94,12 @@
   its dir exists: it may hold the agent's data.
 - New label `dev.worldtree.home=<registry dir>` on every resource and the cleanup container. Without it a
   `gc` with one WORLDTREE_HOME (a test run) would delete the worlds of another (the user's). Resources of
-  another existing registry, or with no home label (made before this), are reported and left alone.
+  another existing registry are reported and left alone; so are resources with no home label (made before
+  it) whose world id this registry does not know. Unlabelled resources of a world this registry *does*
+  know are removed with it: the id is the hash of a dir this registry recorded, and before the label
+  existed there was no way to make them under another registry without sharing that dir (unsupported).
+  Cross-registry removal is not coordinated: each registry has its own locks, by design (a test home
+  must never block or see the user's).
   A world id with resources of two registries (the same dir used with both) is skipped entirely: compose
   down goes by project name, which is the same in both. Checked again under the lock; the label sweep of
   an unregistered world is filtered by its home too. Explicit `down <dir>` is unchanged (it targets a dir).
