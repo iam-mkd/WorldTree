@@ -205,13 +205,20 @@ func (u *Upper) Up(ctx context.Context, absDir string) (*UpResult, error) {
 	if err != nil {
 		return nil, err
 	}
-	if a.Plan.HasErrors() {
-		for _, f := range a.Plan.Findings {
-			if f.Severity == compose.Error {
-				fmt.Fprintf(u.Log, "  %s\n", f)
-			}
+	var errs int
+	for _, f := range a.Plan.Findings {
+		if f.Severity == compose.Error {
+			errs++
+			fmt.Fprintf(u.Log, "  %s\n", f.Explain())
 		}
-		return nil, fmt.Errorf("%s cannot be isolated as is (see errors above); nothing was created", absDir)
+	}
+	if errs > 0 {
+		return nil, fmt.Errorf("%s cannot be isolated as is: %d problem(s) above, each with a fix; nothing was created (README: \"What worldtree refuses\")", absDir, errs)
+	}
+	for _, f := range a.Plan.Findings { // shared, not isolated: started anyway, but said every time
+		if f.Severity == compose.Warn {
+			fmt.Fprintf(u.Log, "  %s\n", f.Explain())
+		}
 	}
 
 	keys := make([]string, len(a.Plan.Ports))

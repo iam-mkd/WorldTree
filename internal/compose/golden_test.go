@@ -55,7 +55,7 @@ func renderFindings(p *Plan) []byte {
 	}
 	fmt.Fprintf(&b, "findings:\n")
 	for _, f := range p.Findings {
-		fmt.Fprintf(&b, "  %s\n", f)
+		fmt.Fprintf(&b, "  %s\n", f.Explain())
 	}
 	return b.Bytes()
 }

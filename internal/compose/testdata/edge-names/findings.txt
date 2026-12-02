@@ -8,10 +8,16 @@ findings:
   info  shared-readonly-bind   api: read-only bind /opt/worldtree-fixture/certs outside the project is shared (cannot collide)
   info  bind-remapped          api: writable bind /opt/worldtree-fixture/cache outside the project -> /work/edge-names/.worldtree/binds/api/cache (starts empty)
   warn  shared-file-bind       api: writable file bind /opt/worldtree-fixture/app.conf outside the project is shared by every world (not remapped: would become an empty dir)
+      fix: move the file inside the project, or mount it read-only (:ro) if the service only reads it
   warn  docker-socket          api: mounts the Docker socket: this container can control every world
-  error network-mode-container legacy: network_mode "container:some-fixed-name" joins a container outside the world; use service:<name> instead
+      fix: mount it only into tools you trust: they can stop or exec into every world
+  error network-mode-container legacy: network_mode "container:some-fixed-name" joins a container outside the world
+      fix: join a service of this project instead (network_mode: service:<name>), or remove network_mode
   warn  pid-host               legacy: pid: host sees processes of every world
+      fix: remove pid: host unless the service must see host processes
   warn  external-link          legacy: external_links "other_db:db" points outside the world (shared)
+      fix: link to a service of this project instead, or accept that the target is shared
   warn  volumes-from-container legacy: volumes_from "container:some-other" mounts a container outside the world (shared)
+      fix: mount a named volume of this project instead
   info  explicit-name          (project): volume "shared" has fixed name "team-shared-data"; renamed to "wt-edge-names-0123abcd_shared"
   info  explicit-name          (project): network "backend" has fixed name "team-backend"; renamed to "wt-edge-names-0123abcd_backend"

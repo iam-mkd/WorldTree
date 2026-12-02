@@ -44,6 +44,7 @@ type Finding struct {
 	Service  string // empty for project-level findings
 	Code     string // stable, machine-readable
 	Message  string
+	Fix      string // what to change in the compose file; empty for info findings
 }
 
 func (f Finding) String() string {
@@ -52,6 +53,31 @@ func (f Finding) String() string {
 		where = "(project)"
 	}
 	return fmt.Sprintf("%-5s %-22s %s: %s", f.Severity, f.Code, where, f.Message)
+}
+
+// Explain is String plus, when there is one, the fix on an indented line of its own.
+func (f Finding) Explain() string {
+	if f.Fix == "" {
+		return f.String()
+	}
+	return f.String() + "\n      fix: " + f.Fix
+}
+
+// fixes says, per finding code, how to make the compose file isolatable (errors) or what a
+// warning's sharing means for you. README.md lists the same codes.
+var fixes = map[string]string{
+	"network-mode-host":      "remove network_mode: host and publish the ports the service needs (ports: [\"8080:8080\"]); each world then gets its own host port",
+	"network-mode-container": "join a service of this project instead (network_mode: service:<name>), or remove network_mode",
+	"static-ip":              "remove ipv4_address/ipv6_address and reach the service by its name (compose DNS)",
+	"fixed-subnet":           "remove the network's ipam config so Docker picks a free subnet per world; if the subnet must be fixed, run this project outside worldtree",
+	"external-volume":        "fine if every world should share it (e.g. a model cache); otherwise drop external: true so each world gets its own",
+	"external-network":       "fine if every world should reach the same outside service; otherwise drop external: true so each world gets its own",
+	"pid-host":               "remove pid: host unless the service must see host processes",
+	"ipc-host":               "remove ipc: host unless the service must share host IPC",
+	"external-link":          "link to a service of this project instead, or accept that the target is shared",
+	"volumes-from-container": "mount a named volume of this project instead",
+	"docker-socket":          "mount it only into tools you trust: they can stop or exec into every world",
+	"shared-file-bind":       "move the file inside the project, or mount it read-only (:ro) if the service only reads it",
 }
 
 // PortRequest is one published host port that needs a leased replacement.
@@ -156,7 +182,7 @@ func NewPlan(cfg *Config, opts Options) (*Plan, error) {
 			continue
 		}
 		if len(n.Ipam.Config) > 0 {
-			p.add(Error, "", "fixed-subnet", fmt.Sprintf("network %q pins an ipam subnet; a second world fails with 'Pool overlaps'. Remove the ipam config or use worldtree on one world only", key))
+			p.add(Error, "", "fixed-subnet", fmt.Sprintf("network %q pins an ipam subnet; a second world would fail with 'Pool overlaps'", key))
 		}
 		p.networks[key] = p.namespace("network", cfg.Name, key, n.Name)
 	}
@@ -174,7 +200,7 @@ func (p *Plan) HasErrors() bool {
 }
 
 func (p *Plan) add(sev Severity, svc, code, msg string) {
-	p.Findings = append(p.Findings, Finding{Severity: sev, Service: svc, Code: code, Message: msg})
+	p.Findings = append(p.Findings, Finding{Severity: sev, Service: svc, Code: code, Message: msg, Fix: fixes[code]})
 }
 
 // namespace decides whether a top-level volume/network carries an explicit name.
@@ -191,6 +217,15 @@ func (p *Plan) namespace(kind, project, key, name string) resource {
 
 func (p *Plan) analyseService(name string, s Service) *servicePlan {
 	sp := &servicePlan{}
+	if len(s.Profiles) > 0 { // a refusal for a service you never start would be a puzzle
+		defer func(n int) {
+			for i := n; i < len(p.Findings); i++ {
+				if p.Findings[i].Severity == Error {
+					p.Findings[i].Message += fmt.Sprintf(" (only in profile %s, but every profile is checked: any can be started later)", strings.Join(s.Profiles, ", "))
+				}
+			}
+		}(len(p.Findings))
+	}
 	if s.ContainerName != "" {
 		sp.resetContainerName = true
 		p.add(Info, name, "container-name", fmt.Sprintf("fixed container_name %q dropped", s.ContainerName))
@@ -200,7 +235,7 @@ func (p *Plan) analyseService(name string, s Service) *servicePlan {
 	case s.NetworkMode == "host":
 		p.add(Error, name, "network-mode-host", "network_mode: host shares the host's ports with every world; cannot isolate")
 	case strings.HasPrefix(s.NetworkMode, "container:"):
-		p.add(Error, name, "network-mode-container", fmt.Sprintf("network_mode %q joins a container outside the world; use service:<name> instead", s.NetworkMode))
+		p.add(Error, name, "network-mode-container", fmt.Sprintf("network_mode %q joins a container outside the world", s.NetworkMode))
 	}
 	if s.Pid == "host" {
 		p.add(Warn, name, "pid-host", "pid: host sees processes of every world")

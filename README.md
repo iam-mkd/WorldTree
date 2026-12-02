@@ -247,7 +247,32 @@ the world's directory, Postgres data (separate server), Redis data (separate ser
   in `<dir>/.worldtree/env` (mode 0600 on macOS/Linux, git-ignored, deleted by `down`), and `worldtree env`
   prints it.
 
-`network_mode: host`, pinned network subnets and static container IPs are refused.
+`network_mode: host`, pinned network subnets and static container IPs are refused (next section).
+
+## What worldtree refuses
+
+`worldtree up` checks the whole compose project, every profile included (any profile can be started
+later), before it creates any world resources. An **error** means the world cannot be isolated: `up` lists each one with
+a fix and creates nothing. A **warning** means something is shared by every world: `up` goes ahead and
+says so each time. `worldtree render <dir>` shows the same list without starting anything.
+
+| Code | | Why | What to do |
+|---|---|---|---|
+| `network-mode-host` | error | the service binds the host's ports directly; two worlds collide | remove `network_mode: host` and publish the ports it needs (`ports: ["8080:8080"]`) |
+| `network-mode-container` | error | `container:<name>` joins a container outside the world | use `network_mode: service:<name>` for a service of this project, or remove it |
+| `static-ip` | error | `ipv4_address`/`ipv6_address` is the same in every world | remove it and reach the service by name (compose DNS) |
+| `fixed-subnet` | error | a pinned ipam subnet makes the second world fail with `Pool overlaps` | remove the network's `ipam` config; if the subnet must be fixed, run the project outside worldtree |
+| `external-volume` | warning | `external: true` volumes are the same volume in every world | fine for intended sharing (a model cache); otherwise drop `external: true` |
+| `external-network` | warning | `external: true` networks are shared | fine to reach one outside service; otherwise drop `external: true` |
+| `pid-host`, `ipc-host` | warning | the service sees every world's processes / IPC | remove unless the service needs it |
+| `external-link` | warning | links a container outside the world | link to a service of this project |
+| `volumes-from-container` | warning | mounts another container's volumes | mount a named volume of this project |
+| `docker-socket` | warning | the container can control every world | mount it only into tools you trust |
+| `shared-file-bind` | warning | a writable file outside the project is shared (a file cannot be remapped) | move it into the project, or mount it `:ro` |
+
+Fixed subnets are not remapped automatically (out of scope for the MVP). Lower-level notes (`info`:
+dropped container names, remapped binds, renamed volumes and networks, port ranges) are shown only by
+`worldtree render`.
 
 ## Limitations
 
@@ -264,8 +289,8 @@ the world's directory, Postgres data (separate server), Redis data (separate ser
 ## Roadmap
 
 The 14-day MVP plan is in [`PLAN.md`](PLAN.md), the design in [`ARCHITECTURE.md`](ARCHITECTURE.md), and
-the reasoning behind each choice in [`DECISIONS.md`](DECISIONS.md). Next: unsupported-feature
-messages, then v0.1.0 with Homebrew and release binaries.
+the reasoning behind each choice in [`DECISIONS.md`](DECISIONS.md). Next: v0.1.0 with Homebrew
+and release binaries.
 
 ## Development
 
