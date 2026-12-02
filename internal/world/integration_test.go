@@ -698,10 +698,14 @@ func TestIntegrationWorktrunkEndToEnd(t *testing.T) {
 		}
 		return ""
 	}
-	ids := map[string]string{}
+	ids, dirs := map[string]string{}, map[string]string{}
 	for _, branch := range []string{"feat-x", "feat-y"} {
-		t.Cleanup(func() { // if `wt switch` (its pre-start hook) or anything before `wt remove` fails
-			if dir := worktree(branch); dir != "" {
+		t.Cleanup(func() { // if `wt switch` (its pre-start hook), `wt remove` or a check fails
+			dir := dirs[branch] // Down is idempotent and sweeps by world ID even once dir is gone
+			if dir == "" {
+				dir = worktree(branch)
+			}
+			if dir != "" {
 				_, _ = NewDowner(h.reg, h.log).Down(context.Background(), dir)
 			}
 		})
@@ -710,6 +714,7 @@ func TestIntegrationWorktrunkEndToEnd(t *testing.T) {
 		if dir == "" {
 			t.Fatalf("no worktree for %s", branch)
 		}
+		dirs[branch] = dir
 		w := load(t, h.reg).Worlds[ID(dir)]
 		if w == nil || w.Phase != registry.Ready {
 			t.Fatalf("after wt switch -c %s: world %+v, want ready (pre-start must block until up is done)", branch, w)

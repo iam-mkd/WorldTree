@@ -65,4 +65,23 @@ func TestInitWritesHooksOnceAndRefusesOutsideGit(t *testing.T) {
 	if _, err := run(t.TempDir()); err == nil || !strings.Contains(err.Error(), "not in a git repository") {
 		t.Errorf("init outside git: %v", err)
 	}
+	if ents, _ := os.ReadDir(filepath.Join(repo, ".config")); len(ents) != 1 {
+		t.Errorf("temporary files left beside wt.toml: %v", ents)
+	}
+
+	// A linked .config could send the write outside the repository: refused, target untouched.
+	other := t.TempDir()
+	linked := t.TempDir()
+	if out, err := exec.Command("git", "init", "-q", linked).CombinedOutput(); err != nil {
+		t.Fatalf("%v %s", err, out)
+	}
+	if err := os.Symlink(other, filepath.Join(linked, ".config")); err != nil {
+		t.Skipf("cannot create symlinks here: %v", err)
+	}
+	if _, err := run(linked); err == nil || !strings.Contains(err.Error(), "symbolic link") {
+		t.Errorf("init through a linked .config: %v", err)
+	}
+	if ents, _ := os.ReadDir(other); len(ents) != 0 {
+		t.Errorf("init wrote through the link: %v", ents)
+	}
 }

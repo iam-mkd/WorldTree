@@ -6,6 +6,7 @@ package worktrunk
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 )
 
@@ -151,6 +152,11 @@ func key(s string, i int) (first string, dotted bool, end int) {
 		if i < len(s) && (s[i] == '"' || s[i] == '\'') {
 			e := closeString(s, i+1, s[i:i+1])
 			seg = strings.TrimSuffix(s[i+1:e], s[i:i+1])
+			if s[i] == '"' { // basic: "pre-start" is pre-start
+				if u, err := strconv.Unquote(`"` + seg + `"`); err == nil {
+					seg = u
+				}
+			}
 			i = e
 		} else {
 			b := i

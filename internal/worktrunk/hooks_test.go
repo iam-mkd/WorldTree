@@ -94,6 +94,7 @@ func TestAddHooksRefusesToMergeIntoAnExistingHook(t *testing.T) {
 		"[[pre-start]]\ninstall = \"npm ci\"\n",
 		"\"pre-start\" = \"npm ci\"\n",
 		"'pre-start' = \"npm ci\"\n",
+		"\"\\u0070re-start\" = \"npm ci\"\n",
 		"pre-start.install = \"npm ci\"\n",
 		"pre-start = { install = \"npm ci\" }\n",
 		"[post-start]\nx = 1\n[pre-remove.cleanup]\nrun = \"x\"\n",

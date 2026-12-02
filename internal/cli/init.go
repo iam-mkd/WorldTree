@@ -41,6 +41,11 @@ project's hooks; approve them, or run 'wt config approvals add'.`,
 				return err
 			}
 			path := filepath.Join(root, filepath.FromSlash(worktrunk.ConfigPath))
+			for _, p := range []string{filepath.Dir(path), path} { // a link could point outside the repo
+				if fi, err := os.Lstat(p); err == nil && fi.Mode()&fs.ModeSymlink != 0 {
+					return fmt.Errorf("%s is a symbolic link; edit the worktrunk config yourself", p)
+				}
+			}
 			old, err := os.ReadFile(path)
 			if err != nil && !errors.Is(err, fs.ErrNotExist) {
 				return err
@@ -57,7 +62,7 @@ project's hooks; approve them, or run 'wt config approvals add'.`,
 			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 				return err
 			}
-			if err := os.WriteFile(path, []byte(out), 0o644); err != nil {
+			if err := replaceFile(path, old, []byte(out)); err != nil {
 				return err
 			}
 			fmt.Fprintf(w, "added %s to %s\n", strings.Join(added, " and "), path)
@@ -66,6 +71,34 @@ project's hooks; approve them, or run 'wt config approvals add'.`,
 			return nil
 		},
 	}
+}
+
+// replaceFile atomically replaces path (holding old, nil if absent) with data: written to a
+// temporary file beside it, then renamed over it unless path changed since it was read.
+func replaceFile(path string, old, data []byte) error {
+	f, err := os.CreateTemp(filepath.Dir(path), ".wt.toml.*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name()) // no-op once renamed
+	_, err = f.Write(data)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return err
+	}
+	if err := os.Chmod(f.Name(), 0o644); err != nil {
+		return err
+	}
+	now, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if !bytes.Equal(now, old) || (now == nil) != (old == nil) {
+		return fmt.Errorf("%s changed while init was running; run it again", path)
+	}
+	return os.Rename(f.Name(), path)
 }
 
 // gitRoot returns the top-level directory of the git repository containing dir.
