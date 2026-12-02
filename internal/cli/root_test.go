@@ -69,6 +69,25 @@ func TestInitWritesHooksOnceAndRefusesOutsideGit(t *testing.T) {
 		t.Errorf("temporary files left beside wt.toml: %v", ents)
 	}
 
+	// An owner-only config stays owner-only when init rewrites it.
+	if runtime.GOOS != "windows" {
+		private := filepath.Join(repo, ".config", "wt.toml")
+		if err := os.WriteFile(private, []byte("post-start = \"x\"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(private, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if out, err := run(repo); err != nil {
+			t.Fatalf("init on a private config: %v\n%s", err, out)
+		}
+		if fi, err := os.Stat(private); err != nil {
+			t.Error(err)
+		} else if fi.Mode().Perm() != 0o600 {
+			t.Errorf("private config mode after init: %v", fi.Mode())
+		}
+	}
+
 	// A linked .config could send the write outside the repository: refused, target untouched.
 	other := t.TempDir()
 	linked := t.TempDir()

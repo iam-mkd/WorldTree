@@ -74,9 +74,14 @@ project's hooks; approve them, or run 'wt config approvals add'.`,
 }
 
 // replaceFile atomically replaces path (holding old, nil if absent) with data: written to a
-// temporary file beside it, then renamed over it unless path changed since it was read.
+// temporary file beside it, then renamed over it unless path changed since it was read. An
+// existing file keeps its permissions; a new one is 0644, like any committed project file.
 func replaceFile(path string, old, data []byte) error {
-	f, err := os.CreateTemp(filepath.Dir(path), ".wt.toml.*")
+	mode := fs.FileMode(0o644)
+	if fi, err := os.Stat(path); err == nil {
+		mode = fi.Mode().Perm()
+	}
+	f, err := os.CreateTemp(filepath.Dir(path), ".wt.toml.*") // 0600 until written
 	if err != nil {
 		return err
 	}
@@ -88,7 +93,7 @@ func replaceFile(path string, old, data []byte) error {
 	if err != nil {
 		return err
 	}
-	if err := os.Chmod(f.Name(), 0o644); err != nil {
+	if err := os.Chmod(f.Name(), mode); err != nil {
 		return err
 	}
 	now, err := os.ReadFile(path)
