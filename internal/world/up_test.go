@@ -231,9 +231,14 @@ func TestUpFailureLeavesCreatingWorldThatRetrySucceedsOn(t *testing.T) {
 
 func TestUpRefusesUnisolatableProjectWithoutSideEffects(t *testing.T) {
 	u, fd := newTestUpper(t, fixedSubnet)
+	var log strings.Builder
+	u.Log = &log
 	dir := projectDir(t, "docker-compose.yml")
-	if _, err := u.Up(context.Background(), dir); err == nil {
-		t.Fatal("expected refusal for fixed subnet")
+	if _, err := u.Up(context.Background(), dir); err == nil || !strings.Contains(err.Error(), "1 problem(s)") {
+		t.Fatalf("expected refusal for fixed subnet, got %v", err)
+	}
+	if !strings.Contains(log.String(), "fixed-subnet") || !strings.Contains(log.String(), "fix: remove the network's ipam config") {
+		t.Errorf("refusal not explained:\n%s", log.String())
 	}
 	if len(fd.calls) != 0 {
 		t.Errorf("docker was called: %v", fd.calls)
@@ -243,6 +248,22 @@ func TestUpRefusesUnisolatableProjectWithoutSideEffects(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, ".worldtree")); !os.IsNotExist(err) {
 		t.Errorf(".worldtree created for refused project: %v", err)
+	}
+}
+
+func TestUpStartsDespiteWarningsButSaysWhatIsShared(t *testing.T) {
+	u, fd := newTestUpper(t, `{"name":"app","services":{"db":{"image":"postgres:17"}},
+"volumes":{"models":{"name":"models","external":true}}}`)
+	var log strings.Builder
+	u.Log = &log
+	if _, err := u.Up(context.Background(), projectDir(t, "docker-compose.yml")); err != nil {
+		t.Fatal(err)
+	}
+	if len(fd.calls) == 0 {
+		t.Error("compose was not started")
+	}
+	if !strings.Contains(log.String(), "warn  external-volume") || !strings.Contains(log.String(), "fix: fine if every world should share it") {
+		t.Errorf("warning not shown:\n%s", log.String())
 	}
 }
 

@@ -89,7 +89,7 @@ func printPlan(cmd *cobra.Command, plan *compose.Plan, leases map[string]int) {
 		sort.SliceStable(fs, func(i, j int) bool { return fs[i].Severity > fs[j].Severity })
 		fmt.Fprintln(w, "\nfindings:")
 		for _, f := range fs {
-			fmt.Fprintf(w, "  %s\n", f)
+			fmt.Fprintf(w, "  %s\n", f.Explain())
 		}
 	}
 }

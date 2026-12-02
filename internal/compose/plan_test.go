@@ -1,6 +1,9 @@
 package compose
 
 import (
+	"os"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -131,6 +134,30 @@ func TestSharedMountsAreThoseReportedShared(t *testing.T) {
 	for k, v := range want {
 		if got[k] != v {
 			t.Errorf("shared[%s] = %q, want %q", k, got[k], v)
+		}
+	}
+}
+
+// Every error and warning tells the user what to do, and README documents it.
+func TestEveryErrorAndWarningHasAFixAndIsDocumented(t *testing.T) {
+	src, err := os.ReadFile("plan.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	readme, err := os.ReadFile(filepath.Join("..", "..", "README.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	codes := regexp.MustCompile(`p\.add\((Warn|Error), [^,]+, "([a-z-]+)"`).FindAllStringSubmatch(string(src), -1)
+	if len(codes) < 10 {
+		t.Fatalf("found only %d error/warning codes in plan.go; is the pattern stale?", len(codes))
+	}
+	for _, m := range codes {
+		if fixes[m[2]] == "" {
+			t.Errorf("%s %q has no entry in fixes", m[1], m[2])
+		}
+		if !strings.Contains(string(readme), "`"+m[2]+"`") {
+			t.Errorf("README.md does not document %q", m[2])
 		}
 	}
 }
