@@ -168,3 +168,15 @@
   that `.worldtree/env` already holds in clear.
 - Doctor lives in `internal/world` (like gc) rather than `internal/doctor`: it needs `Analyse` and the
   docker wrapper, and the integration tests stay in one package.
+
+## 2026-12-02 — `worldtree init` (Day 11)
+- Checked against worktrunk docs (v0.83.0, worktrunk.dev/hook): `pre-start` runs blocking in the new
+  worktree after `wt switch -c`; `pre-remove` runs blocking in the worktree before `wt remove` deletes it;
+  `pre-*` failures abort the operation. So `init` writes the string form `pre-start = "worldtree up"`,
+  `pre-remove = "worldtree down"`.
+- Written to `.config/wt.toml` at the git top level (worktrunk's project config), not the user config:
+  committed with the repo, so every clone and agent gets it. worktrunk asks to approve project hooks once.
+- Text edit, no TOML library: the two keys go before the first table so they stay top-level; line
+  endings and everything else are kept. A hook already defined with another command (string, table or
+  pipeline) is an error with a pipeline example, not a merge: ordering someone's hooks is their call.
+  Re-running is a no-op.

@@ -2,6 +2,9 @@ package cli
 
 import (
 	"bytes"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
@@ -28,5 +31,38 @@ func TestVersionRejectsArgs(t *testing.T) {
 	cmd.SetArgs([]string{"version", "extra"})
 	if err := cmd.Execute(); err == nil {
 		t.Fatal("expected error for extra argument")
+	}
+}
+
+func TestInitWritesHooksOnceAndRefusesOutsideGit(t *testing.T) {
+	repo := t.TempDir()
+	if out, err := exec.Command("git", "init", "-q", repo).CombinedOutput(); err != nil {
+		t.Skipf("git not available: %v %s", err, out)
+	}
+	sub := filepath.Join(repo, "svc")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	run := func(dir string) (string, error) {
+		cmd := NewRootCmd()
+		var out bytes.Buffer
+		cmd.SetOut(&out)
+		cmd.SetErr(&out)
+		cmd.SetArgs([]string{"init", dir})
+		err := cmd.Execute()
+		return out.String(), err
+	}
+	if out, err := run(sub); err != nil || !strings.Contains(out, "added pre-start and pre-remove") {
+		t.Fatalf("first init: %v\n%s", err, out)
+	}
+	cfg, err := os.ReadFile(filepath.Join(repo, ".config", "wt.toml")) // at the repo root, not in svc/
+	if err != nil || !strings.Contains(string(cfg), `pre-start = "worldtree up"`) {
+		t.Fatalf("config: %v\n%s", err, cfg)
+	}
+	if out, err := run(repo); err != nil || !strings.Contains(out, "nothing changed") {
+		t.Errorf("second init: %v\n%s", err, out)
+	}
+	if _, err := run(t.TempDir()); err == nil || !strings.Contains(err.Error(), "not in a git repository") {
+		t.Errorf("init outside git: %v", err)
 	}
 }
