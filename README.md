@@ -196,19 +196,21 @@ harmless.
 | `worldtree env [dir]` | available | Print the world's ports, `DATABASE_URL`, `SPRING_DATASOURCE_*`, `REDIS_URL`; `--format dotenv\|sh\|powershell` |
 | `worldtree gc [--yes]` | available | List orphans (deleted dir, killed or failed first `up`, unfinished `down`, unregistered resources, stray leases); `--yes` removes them. Never touches a busy world, another registry's resources, or a world whose dir still exists and whose re-`up` failed after it was ready once |
 | `worldtree doctor [--prove] [--json]` | available | Check the running worlds: each leased port published only by its own world and reachable; no volume or bind source mounted by two worlds (except those `render` reports as shared). `--prove` also writes a sentinel table/key into each world's Postgres and Redis and asserts no other world sees it, then removes it. Exits 1 on any failure |
-| `worldtree init` | planned | Add worktrunk `pre-start` / `pre-remove` hooks |
+| `worldtree init [dir]` | available | Add worktrunk `pre-start = "worldtree up"` / `pre-remove = "worldtree down"` to the repo's `.config/wt.toml`, keeping everything else; never merges into a hook you already defined |
 
 ## Using it with worktrunk
 
 WorldTree does not create worktrees; [worktrunk](https://github.com/max-sixty/worktrunk) (or any script) does.
-The integration is two blocking hooks in `.config/wt.toml` (add them by hand until `worldtree init` lands):
+The integration is two blocking hooks in `.config/wt.toml`, which `worldtree init` adds (commit the file):
 
 ```toml
 pre-start  = "worldtree up"      # pre-* hooks block, so the agent never races a half-started stack
 pre-remove = "worldtree down"
 ```
 
-Use `pre-start`, not `post-start`: worktrunk runs `post-*` hooks in the background.
+Use `pre-start`, not `post-start`: worktrunk runs `post-*` hooks in the background. worktrunk asks once
+before running a project's hooks (or run `wt config approvals add`). On Windows, `wt` is Windows Terminal;
+winget installs worktrunk as `git-wt`.
 
 ## Why not worktrunk or binky?
 
@@ -262,8 +264,8 @@ the world's directory, Postgres data (separate server), Redis data (separate ser
 ## Roadmap
 
 The 14-day MVP plan is in [`PLAN.md`](PLAN.md), the design in [`ARCHITECTURE.md`](ARCHITECTURE.md), and
-the reasoning behind each choice in [`DECISIONS.md`](DECISIONS.md). Next: worktrunk
-`init`, then v0.1.0 with Homebrew and release binaries.
+the reasoning behind each choice in [`DECISIONS.md`](DECISIONS.md). Next: unsupported-feature
+messages, then v0.1.0 with Homebrew and release binaries.
 
 ## Development
 

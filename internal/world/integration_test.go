@@ -622,3 +622,120 @@ func TestIntegrationDoctorProvesIsolation(t *testing.T) {
 		t.Errorf("want only the volumes check to fail, naming the volume and %s: %+v", intruder, failed)
 	}
 }
+
+// worktrunkBin finds the worktrunk binary: $WORLDTREE_WT, else git-wt, else wt (not on
+// Windows, where wt is Windows Terminal).
+func worktrunkBin() string {
+	if p := os.Getenv("WORLDTREE_WT"); p != "" {
+		return p
+	}
+	if p, err := exec.LookPath("git-wt"); err == nil {
+		return p
+	}
+	if runtime.GOOS != "windows" {
+		if p, err := exec.LookPath("wt"); err == nil {
+			return p
+		}
+	}
+	return ""
+}
+
+// TestIntegrationWorktrunkEndToEnd is the Day 11 acceptance test with the real worktrunk:
+// after `worldtree init`, `wt switch -c` gives each new worktree a ready world (two of them,
+// isolated per `doctor --prove`), and `wt remove` tears its world down. Skipped without worktrunk.
+func TestIntegrationWorktrunkEndToEnd(t *testing.T) {
+	wt := worktrunkBin()
+	if wt == "" {
+		t.Skip("worktrunk not found: set WORLDTREE_WT or put git-wt on PATH")
+	}
+	h := newHarness(t)
+	bin := buildWorldtree(t)
+	cfg := t.TempDir() // worktrunk's user/system config and approvals: never the user's
+	var env []string
+	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(strings.ToUpper(kv), "WORKTRUNK_") { // e.g. WORKTRUNK_CONFIG_PATH
+			env = append(env, kv)
+		}
+	}
+	env = append(env,
+		"WORLDTREE_HOME="+h.reg.Dir(),
+		"PATH="+filepath.Dir(bin)+string(os.PathListSeparator)+os.Getenv("PATH"), // hooks run `worldtree`
+		"APPDATA="+cfg, "XDG_CONFIG_HOME="+cfg,
+		"WORKTRUNK_CONFIG_PATH="+filepath.Join(cfg, "config.toml"),
+		"WORKTRUNK_SYSTEM_CONFIG_PATH="+filepath.Join(cfg, "system.toml"),
+		"WORKTRUNK_APPROVALS_PATH="+filepath.Join(cfg, "approvals.toml"))
+	repo := filepath.Join(t.TempDir(), "notes")
+	copyDir(t, filepath.Join("..", "..", "testdata", "compose", "spring-notes"), repo)
+	run := func(dir, name string, args ...string) string {
+		t.Helper()
+		cmd := exec.Command(name, args...)
+		cmd.Dir, cmd.Env = dir, env
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("%s %v: %v\n%s", filepath.Base(name), args, err, out)
+		}
+		return string(out)
+	}
+	git := func(args ...string) string {
+		return run(repo, "git", append([]string{"-c", "user.name=t", "-c", "user.email=t@example.invalid"}, args...)...)
+	}
+	git("init", "-q", "-b", "main")
+	git("add", "-A")
+	git("commit", "-q", "-m", "sample")
+	run(repo, bin, "init")
+	git("add", ".config/wt.toml")
+	git("commit", "-q", "-m", "worldtree hooks")
+
+	worktree := func(branch string) string { // "" if none; never fails, so cleanups can use it
+		cmd := exec.Command("git", "worktree", "list", "--porcelain")
+		cmd.Dir, cmd.Env = repo, env
+		out, _ := cmd.Output()
+		for _, block := range strings.Split(string(out), "\n\n") {
+			if strings.Contains(block, "branch refs/heads/"+branch) {
+				p, _, _ := strings.Cut(strings.TrimPrefix(block, "worktree "), "\n")
+				return filepath.FromSlash(strings.TrimSpace(p))
+			}
+		}
+		return ""
+	}
+	ids, dirs := map[string]string{}, map[string]string{}
+	for _, branch := range []string{"feat-x", "feat-y"} {
+		t.Cleanup(func() { // if `wt switch` (its pre-start hook), `wt remove` or a check fails
+			dir := dirs[branch] // Down is idempotent and sweeps by world ID even once dir is gone
+			if dir == "" {
+				dir = worktree(branch)
+			}
+			if dir != "" {
+				_, _ = NewDowner(h.reg, h.log).Down(context.Background(), dir)
+			}
+		})
+		t.Logf("wt switch -c %s:\n%s", branch, run(repo, wt, "switch", "--create", branch, "--yes"))
+		dir := worktree(branch)
+		if dir == "" {
+			t.Fatalf("no worktree for %s", branch)
+		}
+		dirs[branch] = dir
+		w := load(t, h.reg).Worlds[ID(dir)]
+		if w == nil || w.Phase != registry.Ready {
+			t.Fatalf("after wt switch -c %s: world %+v, want ready (pre-start must block until up is done)", branch, w)
+		}
+		ids[branch] = w.ID
+	}
+	if rep, ok := h.doctorJSON(bin); !ok || !rep.OK || !rep.Proved {
+		t.Fatalf("doctor --prove on the two worktrunk worlds: %+v", rep.Failed())
+	}
+
+	for _, branch := range []string{"feat-x", "feat-y"} {
+		dir := worktree(branch)
+		t.Logf("wt remove %s:\n%s", branch, run(repo, wt, "remove", branch, "--foreground", "--yes"))
+		if _, err := os.Stat(dir); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("worktree %s still exists after wt remove: %v", dir, err)
+		}
+		if w := load(t, h.reg).Worlds[ids[branch]]; w != nil {
+			t.Errorf("world of %s still registered after wt remove: %+v", branch, w)
+		}
+		if got := h.labelled(ids[branch]); got != "ps=0 volume=0 network=0" {
+			t.Errorf("world of %s left labelled resources: %s", branch, got)
+		}
+	}
+}

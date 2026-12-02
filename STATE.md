@@ -24,17 +24,17 @@
 - Day 9 (`gc`: registry x labels x filesystem; `ReadyAt`; `dev.worldtree.home` label; compose tied to the
   worldtree process; kill -9 and rm -rf integration tests) — merged (PR #9, 2026-12-01).
 - Day 10 (`doctor [--prove] [--json]`: ports, volumes/binds, Postgres sentinel via pgx, Redis via own RESP
-  client; `compose.Plan.Shared`) — branch `day-10-doctor`; acceptance integration test green locally.
+  client; `compose.Plan.Shared`) — merged (PR #10, 2026-12-01). Left open: sslmode thread (no TLS in image).
+- Day 11 (`worldtree init`: worktrunk `pre-start`/`pre-remove` in `.config/wt.toml`; e2e with worktrunk v0.83.0
+  on Windows passes: `wt switch -c` x2 → ready worlds, `doctor --prove` ok, `wt remove` tears down) — PR open.
 
 ## Workflow
 - Repo: https://github.com/iam-mkd/WorldTree (public). Every change on a branch + PR; never push to `main`.
 
 ## Next
-- Day 10: PR open, awaiting review/merge.
-- Day 11: `worldtree init` + worktrunk end-to-end (installing worktrunk needs approval).
+- Day 11: await review/merge.
+- Day 12: unsupported-feature UX.
 
 ## Open questions
 - Licence decided: Apache-2.0 (2026-11-27). Still open: may AGPL/GPL compose files be committed as testdata?
-- Installing worktrunk for Day 11 end-to-end test needs approval.
-- Unverified on macOS and with real worktrunk. Day 2 ran on Linux (cloud container: Compose v5.7.1, no Docker daemon,
-  so only `compose config` was exercised; containers were not started).
+- Unverified on macOS; worktrunk verified on Windows only. Day 2 Linux run exercised `compose config` only (no daemon).
