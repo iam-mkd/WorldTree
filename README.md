@@ -252,7 +252,7 @@ the world's directory, Postgres data (separate server), Redis data (separate ser
 ## What worldtree refuses
 
 `worldtree up` checks the whole compose project, every profile included (any profile can be started
-later), before it touches Docker. An **error** means the world cannot be isolated: `up` lists each one with
+later), before it creates any world resources. An **error** means the world cannot be isolated: `up` lists each one with
 a fix and creates nothing. A **warning** means something is shared by every world: `up` goes ahead and
 says so each time. `worldtree render <dir>` shows the same list without starting anything.
 
