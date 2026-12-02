@@ -650,11 +650,20 @@ func TestIntegrationWorktrunkEndToEnd(t *testing.T) {
 	}
 	h := newHarness(t)
 	bin := buildWorldtree(t)
-	cfg := t.TempDir() // worktrunk's user config and approvals: never the user's
-	env := append(os.Environ(),
+	cfg := t.TempDir() // worktrunk's user/system config and approvals: never the user's
+	var env []string
+	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(strings.ToUpper(kv), "WORKTRUNK_") { // e.g. WORKTRUNK_CONFIG_PATH
+			env = append(env, kv)
+		}
+	}
+	env = append(env,
 		"WORLDTREE_HOME="+h.reg.Dir(),
 		"PATH="+filepath.Dir(bin)+string(os.PathListSeparator)+os.Getenv("PATH"), // hooks run `worldtree`
-		"APPDATA="+cfg, "XDG_CONFIG_HOME="+cfg)
+		"APPDATA="+cfg, "XDG_CONFIG_HOME="+cfg,
+		"WORKTRUNK_CONFIG_PATH="+filepath.Join(cfg, "config.toml"),
+		"WORKTRUNK_SYSTEM_CONFIG_PATH="+filepath.Join(cfg, "system.toml"),
+		"WORKTRUNK_APPROVALS_PATH="+filepath.Join(cfg, "approvals.toml"))
 	repo := filepath.Join(t.TempDir(), "notes")
 	copyDir(t, filepath.Join("..", "..", "testdata", "compose", "spring-notes"), repo)
 	run := func(dir, name string, args ...string) string {
@@ -677,8 +686,11 @@ func TestIntegrationWorktrunkEndToEnd(t *testing.T) {
 	git("add", ".config/wt.toml")
 	git("commit", "-q", "-m", "worldtree hooks")
 
-	worktree := func(branch string) string {
-		for _, block := range strings.Split(git("worktree", "list", "--porcelain"), "\n\n") {
+	worktree := func(branch string) string { // "" if none; never fails, so cleanups can use it
+		cmd := exec.Command("git", "worktree", "list", "--porcelain")
+		cmd.Dir, cmd.Env = repo, env
+		out, _ := cmd.Output()
+		for _, block := range strings.Split(string(out), "\n\n") {
 			if strings.Contains(block, "branch refs/heads/"+branch) {
 				p, _, _ := strings.Cut(strings.TrimPrefix(block, "worktree "), "\n")
 				return filepath.FromSlash(strings.TrimSpace(p))
@@ -688,14 +700,16 @@ func TestIntegrationWorktrunkEndToEnd(t *testing.T) {
 	}
 	ids := map[string]string{}
 	for _, branch := range []string{"feat-x", "feat-y"} {
+		t.Cleanup(func() { // if `wt switch` (its pre-start hook) or anything before `wt remove` fails
+			if dir := worktree(branch); dir != "" {
+				_, _ = NewDowner(h.reg, h.log).Down(context.Background(), dir)
+			}
+		})
 		t.Logf("wt switch -c %s:\n%s", branch, run(repo, wt, "switch", "--create", branch, "--yes"))
 		dir := worktree(branch)
 		if dir == "" {
 			t.Fatalf("no worktree for %s", branch)
 		}
-		t.Cleanup(func() { // if the test fails before `wt remove`
-			_, _ = NewDowner(h.reg, h.log).Down(context.Background(), dir)
-		})
 		w := load(t, h.reg).Worlds[ID(dir)]
 		if w == nil || w.Phase != registry.Ready {
 			t.Fatalf("after wt switch -c %s: world %+v, want ready (pre-start must block until up is done)", branch, w)

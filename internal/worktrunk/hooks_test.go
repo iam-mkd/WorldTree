@@ -37,6 +37,33 @@ func TestAddHooksIgnoresBracketsInMultilineStrings(t *testing.T) {
 	}
 }
 
+func TestAddHooksSkipsCommentsStringsAndArraysWhenFindingTheFirstTable(t *testing.T) {
+	for _, head := range []string{
+		"# Example: \"\"\"\n",
+		"x = \"a # \\\" [b] '''\"  # [c] \"\"\"\n",
+		"env = [\n  [1, 2],\n  \"[d]\",\n]\n",
+		"y = '''\n[e]\n'''''\n",
+	} {
+		in := head + "[post-start]\nbuild = \"npm run build\"\n"
+		out, _, err := AddHooks(in)
+		if want := head + block + "\n[post-start]"; err != nil || !strings.HasPrefix(out, want) {
+			t.Errorf("%q: hooks not placed before [post-start]:\n%s", head, out)
+		}
+	}
+}
+
+func TestAddHooksIgnoresHookNamesInsideTablesAndStrings(t *testing.T) {
+	for _, in := range []string{
+		"[post-start]\npre-start = \"worldtree up\"\npre-remove = \"worldtree down\"\n",
+		"post-start = \"\"\"\npre-start = \"worldtree up\"\n\"\"\"\n",
+	} {
+		out, added, err := AddHooks(in)
+		if err != nil || strings.Join(added, ",") != "pre-start,pre-remove" || !strings.Contains(out, block) {
+			t.Errorf("%q: got %q %v %v; want both hooks added at top level", in, out, added, err)
+		}
+	}
+}
+
 func TestAddHooksAppendsWithoutTrailingNewlineAndKeepsCRLF(t *testing.T) {
 	out, _, _ := AddHooks("post-start = \"x\"")
 	if out != "post-start = \"x\"\n"+block {
@@ -66,6 +93,10 @@ func TestAddHooksRefusesToMergeIntoAnExistingHook(t *testing.T) {
 		"[pre-remove]\ncleanup = \"rm -rf tmp\"\n",
 		"[[pre-start]]\ninstall = \"npm ci\"\n",
 		"\"pre-start\" = \"npm ci\"\n",
+		"'pre-start' = \"npm ci\"\n",
+		"pre-start.install = \"npm ci\"\n",
+		"pre-start = { install = \"npm ci\" }\n",
+		"[post-start]\nx = 1\n[pre-remove.cleanup]\nrun = \"x\"\n",
 	} {
 		if out, _, err := AddHooks(in); err == nil || !strings.Contains(err.Error(), "yourself") {
 			t.Errorf("%q: got %q, %v; want an error", in, out, err)
