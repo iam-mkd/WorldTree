@@ -27,7 +27,7 @@
 
 ## Next
 - Day 13: await review/merge.
-- Before tagging v0.1.0 (user): create public repo `iam-mkd/homebrew-tap`; add a fine-grained PAT
+- Tap repo iam-mkd/homebrew-tap created (public, README on `main`). Before tagging v0.1.0 (user): add a fine-grained PAT
   (contents: write on that repo only) as secret `HOMEBREW_TAP_TOKEN` in iam-mkd/WorldTree.
 - Done 2026-12-03: tag ruleset "release tags" (id 28660924, active): `v*` create/update/delete blocked
   except repo admins (owner).
