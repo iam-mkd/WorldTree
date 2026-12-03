@@ -19,7 +19,6 @@
 - Day 12 (each error/warning carries a fix; `up` shows warnings too; profile-only refusals say so; README
   "What worldtree refuses" + test that every code has a fix and a README row; subnet remap stretch cut) — merged (PR #12).
 - Day 13 (goreleaser: 6 targets, checksums, Homebrew cask; `release.yml` on `v*` tags) — merged (PR #13).
-  Cask never installed (no brew here).
 
 ## Workflow
 - Repo: https://github.com/iam-mkd/WorldTree (public). Every change on a branch + PR; never push to `main`.
@@ -31,7 +30,8 @@
   tag ruleset "release tags" (id 28660924): `v*` create/update/delete owner-only.
 - Day 14 (branch `day-14-readme-demo`): `scripts/demo.sh` (2 copies of spring-notes -> up x2, ps, env,
   doctor --prove, down; trap cleans up) + README (v0.1.0 install first, "See it work" quickstart, roadmap).
-  Comparison table + security section already existed (kept). Unit tests + lint pass.
+  README restyled (centred header, badges, Features, `docs/demo.gif` from a recorded real run: rendered with
+  Pillow from timestamped output, no screen recorder installed). Unit tests + lint pass.
   demo.sh passed on Windows + Docker 29.9.2 (doctor --prove ok, zero labelled leftovers). Left: merge PR,
   tag v0.1.0 (needs user OK), then `go install ...@latest` + `brew install iam-mkd/tap/worldtree` on macOS.
 

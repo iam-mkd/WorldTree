@@ -1,65 +1,47 @@
-# WorldTree
+<h1 align="center">WorldTree</h1>
 
-**Give every parallel AI coding agent its own local runtime, not just its own git worktree.**
+<p align="center">
+  <b>Give every parallel AI coding agent its own local runtime, not just its own git worktree.</b>
+</p>
+
+<p align="center">
+  <a href="https://github.com/iam-mkd/WorldTree/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/iam-mkd/WorldTree/actions/workflows/ci.yml/badge.svg?branch=main"></a>
+  <a href="https://github.com/iam-mkd/WorldTree/releases"><img alt="Release" src="https://img.shields.io/github/v/release/iam-mkd/WorldTree?include_prereleases&sort=semver"></a>
+  <a href="go.mod"><img alt="Go version" src="https://img.shields.io/github/go-mod/go-version/iam-mkd/WorldTree"></a>
+  <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue"></a>
+</p>
+
+<p align="center">
+  <a href="#install">Install</a> ·
+  <a href="#quickstart">Quickstart</a> ·
+  <a href="#how-it-works">How it works</a> ·
+  <a href="#commands">Commands</a> ·
+  <a href="#security-what-is-and-isnt-isolated">Security</a>
+</p>
+
+<p align="center">
+  <img src="docs/demo.gif" alt="scripts/demo.sh: two worlds of the same Spring Boot + Postgres + Redis app start side by side on different ports, doctor --prove shows they share no port, volume, database or cache, then both are removed" width="955">
+  <br><sub>A real run of <a href="scripts/demo.sh"><code>scripts/demo.sh</code></a> (Windows 11, Docker Desktop), rendered from its recorded output.</sub>
+</p>
 
 `worldtree` is a single-binary CLI that turns a docker-compose project in a worktree into an isolated
 **world**: its own compose project, collision-free host ports, no fixed container names, and its own
 networks, volumes, Postgres and Redis. Run two or three agents (Claude Code, Codex, Cursor) on the same
 app at once without them fighting over `5432`, sharing a database, or leaving orphaned containers behind.
 
-> **Status: pre-alpha.** v0.1.0 is the first release: `render`, `up`, `down`, `ps`, `env`, `gc`, `init`
-> and `doctor --prove` work (see [Commands](#commands)). Interfaces may change.
+> [!NOTE]
+> **Pre-alpha.** v0.1.0 is the first release. Interfaces may change.
 
----
+## Features
 
-## The problem
-
-Git worktrees isolate **files**, not **runtime**. Start the same compose stack from three worktrees and:
-
-| What happens | Why |
-|---|---|
-| 2nd and 3rd `docker compose up` fail immediately | fixed `container_name: notes-postgres` is already taken |
-| Remove the names, next failure is `port is already allocated` | every copy publishes `5432:5432`, `6379:6379`, `8080:8080` |
-| Agents "just reuse the running stack" | now they **share one Postgres**: agent B's Flyway migration crashes with a checksum mismatch, agent C silently runs against a schema its branch doesn't have, and every agent sees the others' data and Redis keys |
-| A failed `up` | leaves networks, volumes and `created` containers behind |
-
-All of this was reproduced with a Spring Boot + Flyway + Postgres + Redis app in
-[`spikes/a/REPORT.md`](spikes/a/REPORT.md).
-
-## How it works
-
-```
-worktree/                          worldtree up
-├── docker-compose.yml   ──────►   docker compose config --format json   (compose resolves include/extends/anchors/.env)
-├── src/ ...                                │
-└── .worldtree/                             ▼
-    ├── compose.override.yml   ◄──  analyse + render override   ◄── ports leased from a locked per-user registry
-    ├── env  (0600)            ◄──  ports, DATABASE_URL, SPRING_DATASOURCE_*, REDIS_URL
-    └── .gitignore  (*)                     │
-                                            ▼
-                                   docker compose -p wt-<name>-<id> -f <your files> -f .worldtree/compose.override.yml up -d --wait
-```
-
-- **Your compose files are never modified.** WorldTree generates an override using Compose's merge tags:
-  `container_name: !reset null` drops fixed names, `ports: !override [...]` swaps every published host port
-  for a leased one (host IP such as `127.0.0.1` is kept).
-- **Unique project name per world** (`wt-<dir>-<id>`), so containers, networks and named volumes are
-  namespaced by Compose itself. Every resource gets the label `dev.worldtree.world=<id>`.
-- **Collision-free ports.** Ports come from a per-user range (default `20000-29999`) recorded in a
-  file-locked registry. Each candidate is probe-bound on `127.0.0.1`, `::1`, `0.0.0.0` and `::` first:
-  Docker will happily publish `[::]:5432` while a native Postgres holds `0.0.0.0:5432`, and `localhost`
-  then reaches the wrong server.
-- **One database per world.** Each world runs its own Postgres and Redis containers, so migrations,
-  data and cache keys cannot leak between agents.
-- **Crash-safe by design.** The world is recorded in the registry *before* anything is created in Docker,
-  and every step of `up` is idempotent: re-running it continues from what exists and keeps the same ports.
-  Tests kill `up` after every step (and mid-`docker compose up` on real Docker) and check that a re-run
-  converges. If another program has taken a leased port meanwhile, `up` moves that service to a new port.
-- **Refuses what it cannot isolate** instead of pretending: host networking, pinned subnets and static IPs
-  are errors; external volumes/networks, `pid: host` and the Docker socket are warnings.
-
-Tested on three real-world compose files (immich, mastodon, paperless-ngx: two copies each ran side by side
-with isolated data) plus a synthetic edge-case file. See [`spikes/b/REPORT.md`](spikes/b/REPORT.md).
+- **Works with any compose file.** A generated override; your compose files are never modified.
+- **Collision-free ports**, leased from a locked per-user registry and probe-bound on IPv4 and IPv6.
+- **A database per agent**: each world runs its own Postgres and Redis, and `worldtree env` gives the app
+  `DATABASE_URL`, `SPRING_DATASOURCE_*` and `REDIS_URL`.
+- **Crash-safe**: re-running `up` after a failure converges; `gc` cleans up after killed runs and deleted worktrees.
+- **Provable**: `doctor --prove` writes a sentinel into each world's Postgres and Redis and checks no other world sees it.
+- **Honest**: refuses what it cannot isolate (host networking, pinned subnets) instead of pretending.
+- **worktrunk-ready**: `worldtree init` adds the `pre-start` / `pre-remove` hooks.
 
 ## Requirements
 
@@ -93,12 +75,12 @@ Check it: `worldtree version`. To build from a clone instead: `go install ./cmd/
 
 ## Quickstart
 
-### See it work: two agents, one app
+### Try the demo
 
-[`scripts/demo.sh`](scripts/demo.sh) copies the bundled Spring Boot + Postgres + Redis sample (fixed
-container names, fixed ports 5432/6379/8080) into two temporary directories, starts a world in each,
-prints `ps` and `env`, runs `doctor --prove`, then removes both worlds. It needs only Docker, bash and
-`worldtree` on `PATH` (Git Bash on Windows); the first run builds the sample image, which takes a few minutes.
+The GIF above is [`scripts/demo.sh`](scripts/demo.sh): it copies the bundled Spring Boot + Postgres + Redis
+sample (fixed container names, fixed ports 5432/6379/8080) into two temporary directories, starts a world in
+each, prints `ps` and `env`, runs `doctor --prove`, then removes both worlds. It needs Docker, bash (Git Bash
+on Windows) and `worldtree` on `PATH`; the first run builds the sample image, which takes a few minutes.
 
 ```sh
 git clone https://github.com/iam-mkd/WorldTree.git
@@ -202,6 +184,55 @@ world 10066047 removed: project wt-agent-b-10066047
 releases its ports, its registry record and `<dir>/.worldtree`. Your compose files are never touched.
 It works even after the worktree directory was deleted (as for `agent-b` above), and re-running it is
 harmless.
+
+## The problem
+
+Git worktrees isolate **files**, not **runtime**. Start the same compose stack from three worktrees and:
+
+| What happens | Why |
+|---|---|
+| 2nd and 3rd `docker compose up` fail immediately | fixed `container_name: notes-postgres` is already taken |
+| Remove the names, next failure is `port is already allocated` | every copy publishes `5432:5432`, `6379:6379`, `8080:8080` |
+| Agents "just reuse the running stack" | now they **share one Postgres**: agent B's Flyway migration crashes with a checksum mismatch, agent C silently runs against a schema its branch doesn't have, and every agent sees the others' data and Redis keys |
+| A failed `up` | leaves networks, volumes and `created` containers behind |
+
+All of this was reproduced with a Spring Boot + Flyway + Postgres + Redis app in
+[`spikes/a/REPORT.md`](spikes/a/REPORT.md).
+
+## How it works
+
+```
+worktree/                          worldtree up
+├── docker-compose.yml   ──────►   docker compose config --format json   (compose resolves include/extends/anchors/.env)
+├── src/ ...                                │
+└── .worldtree/                             ▼
+    ├── compose.override.yml   ◄──  analyse + render override   ◄── ports leased from a locked per-user registry
+    ├── env  (0600)            ◄──  ports, DATABASE_URL, SPRING_DATASOURCE_*, REDIS_URL
+    └── .gitignore  (*)                     │
+                                            ▼
+                                   docker compose -p wt-<name>-<id> -f <your files> -f .worldtree/compose.override.yml up -d --wait
+```
+
+- **Your compose files are never modified.** WorldTree generates an override using Compose's merge tags:
+  `container_name: !reset null` drops fixed names, `ports: !override [...]` swaps every published host port
+  for a leased one (host IP such as `127.0.0.1` is kept).
+- **Unique project name per world** (`wt-<dir>-<id>`), so containers, networks and named volumes are
+  namespaced by Compose itself. Every resource gets the label `dev.worldtree.world=<id>`.
+- **Collision-free ports.** Ports come from a per-user range (default `20000-29999`) recorded in a
+  file-locked registry. Each candidate is probe-bound on `127.0.0.1`, `::1`, `0.0.0.0` and `::` first:
+  Docker will happily publish `[::]:5432` while a native Postgres holds `0.0.0.0:5432`, and `localhost`
+  then reaches the wrong server.
+- **One database per world.** Each world runs its own Postgres and Redis containers, so migrations,
+  data and cache keys cannot leak between agents.
+- **Crash-safe by design.** The world is recorded in the registry *before* anything is created in Docker,
+  and every step of `up` is idempotent: re-running it continues from what exists and keeps the same ports.
+  Tests kill `up` after every step (and mid-`docker compose up` on real Docker) and check that a re-run
+  converges. If another program has taken a leased port meanwhile, `up` moves that service to a new port.
+- **Refuses what it cannot isolate** instead of pretending: host networking, pinned subnets and static IPs
+  are errors; external volumes/networks, `pid: host` and the Docker socket are warnings.
+
+Tested on three real-world compose files (immich, mastodon, paperless-ngx: two copies each ran side by side
+with isolated data) plus a synthetic edge-case file. See [`spikes/b/REPORT.md`](spikes/b/REPORT.md).
 
 ## Commands
 
@@ -311,7 +342,7 @@ The 14-day MVP plan is in [`PLAN.md`](PLAN.md), the design in [`ARCHITECTURE.md`
 the reasoning behind each choice in [`DECISIONS.md`](DECISIONS.md). Not in v0.1.0: automatic remapping
 of fixed subnets, template-database cloning and snapshots.
 
-## Development
+## Contributing
 
 ```sh
 make test          # unit tests (compose acceptance tests are skipped without the docker CLI; no daemon needed)

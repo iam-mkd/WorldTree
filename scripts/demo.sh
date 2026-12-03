@@ -26,11 +26,12 @@ run() {
 # colliding original: fixed container names and host ports 5432, 6379, 8080.
 cp -R "$repo/testdata/compose/spring-notes" "$work/agent-a"
 cp -R "$repo/testdata/compose/spring-notes" "$work/agent-b"
+cd "$work"
 
-run "$wt" up "$work/agent-a"
-run "$wt" up "$work/agent-b"
+run "$wt" up agent-a
+run "$wt" up agent-b
 run "$wt" ps
-run "$wt" env "$work/agent-b"
+run "$wt" env agent-b
 run "$wt" doctor --prove
-run "$wt" down "$work/agent-a"
-run "$wt" down "$work/agent-b"
+run "$wt" down agent-a
+run "$wt" down agent-b
