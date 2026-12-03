@@ -6,10 +6,12 @@ on:
 permissions:
   contents: write
 
-# One release at a time: it writes to this repo and to the Homebrew tap.
+# One release at a time: it writes to this repo and to the Homebrew tap. queue: max keeps every
+# pending tag (the default keeps only the newest, cancelling the others).
 concurrency:
   group: release
   cancel-in-progress: false
+  queue: max
 
 jobs:
   goreleaser:

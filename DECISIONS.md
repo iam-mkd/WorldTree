@@ -191,5 +191,5 @@
 - `go install` binaries get no ldflags: `version` falls back to the module version and VCS revision Go embeds.
   `go install ...@latest` fails through the module proxy until the first tag exists.
 - The release job refuses a tag whose commit is not on `main` (reviewed PRs only) and runs one at a time
-  (`concurrency: release`), since it writes to this repo and the tap. Restricting who may push `v*` tags is
+  (`concurrency: release`, `queue: max` so no pending tag is dropped), since it writes to this repo and the tap. Restricting who may push `v*` tags is
   a repo setting (tag ruleset), left to the owner.
