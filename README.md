@@ -7,9 +7,8 @@
 networks, volumes, Postgres and Redis. Run two or three agents (Claude Code, Codex, Cursor) on the same
 app at once without them fighting over `5432`, sharing a database, or leaving orphaned containers behind.
 
-> **Status: pre-alpha, under active development.** `render`, `up`, `down`, `ps`, `env`, `gc` and
-> `doctor --prove` work today (see [Roadmap](#roadmap)). There are no releases yet; build
-> from source. Interfaces may change.
+> **Status: pre-alpha.** v0.1.0 is the first release: `render`, `up`, `down`, `ps`, `env`, `gc`, `init`
+> and `doctor --prove` work (see [Commands](#commands)). Interfaces may change.
 
 ---
 
@@ -73,25 +72,41 @@ the author develops on it with Docker Desktop).
 
 ## Install
 
-No releases yet. Build from a clone (Go 1.27.4 or newer):
+Pick one:
+
+```sh
+brew install iam-mkd/tap/worldtree                           # macOS, Linux
+go install github.com/iam-mkd/WorldTree/cmd/worldtree@latest # Go 1.27.4 or newer
+```
+
+`go install` puts the binary in `$(go env GOPATH)/bin` (usually `~/go/bin`); make sure that directory is on
+your `PATH` so `worldtree` runs from any worktree.
+
+Or download a tar.gz/zip for linux, darwin or windows (amd64, arm64) from
+[Releases](https://github.com/iam-mkd/WorldTree/releases), verify it against `checksums.txt`
+(`grep <archive> checksums.txt | sha256sum -c` on Linux, `| shasum -a 256 -c` on macOS,
+`Get-FileHash <archive>` on Windows and compare with the line in `checksums.txt`), and put `worldtree`
+on your `PATH`.
+
+Check it: `worldtree version`. To build from a clone instead: `go install ./cmd/worldtree` or `make build`
+(writes `bin/worldtree`).
+
+## Quickstart
+
+### See it work: two agents, one app
+
+[`scripts/demo.sh`](scripts/demo.sh) copies the bundled Spring Boot + Postgres + Redis sample (fixed
+container names, fixed ports 5432/6379/8080) into two temporary directories, starts a world in each,
+prints `ps` and `env`, runs `doctor --prove`, then removes both worlds. It needs only Docker, bash and
+`worldtree` on `PATH` (Git Bash on Windows); the first run builds the sample image, which takes a few minutes.
 
 ```sh
 git clone https://github.com/iam-mkd/WorldTree.git
 cd WorldTree
-go install ./cmd/worldtree    # -> $(go env GOPATH)/bin/worldtree
+scripts/demo.sh
 ```
 
-`go install` puts the binary in `$(go env GOPATH)/bin` (usually `~/go/bin`); make sure that directory is on
-your `PATH` so `worldtree` runs from any worktree. Alternatively, `make build` writes `bin/worldtree` in the
-clone; then add the clone's absolute `bin/` path to `PATH` or call the binary by its full path.
-
-From v0.1.0: `go install github.com/iam-mkd/WorldTree/cmd/worldtree@latest`,
-`brew install iam-mkd/tap/worldtree` (macOS, Linux), or a tar.gz/zip for linux, darwin and
-windows (amd64, arm64) from [Releases](https://github.com/iam-mkd/WorldTree/releases), verified against
-`checksums.txt`: `grep <archive> checksums.txt | sha256sum -c` on Linux, `| shasum -a 256 -c` on macOS,
-`Get-FileHash <archive>` on Windows (compare with the line in `checksums.txt`).
-
-## Quickstart
+### Your own project
 
 From a worktree that contains a compose project:
 
@@ -293,8 +308,8 @@ dropped container names, remapped binds, renamed volumes and networks, port rang
 ## Roadmap
 
 The 14-day MVP plan is in [`PLAN.md`](PLAN.md), the design in [`ARCHITECTURE.md`](ARCHITECTURE.md), and
-the reasoning behind each choice in [`DECISIONS.md`](DECISIONS.md). Next: v0.1.0 with Homebrew
-and release binaries.
+the reasoning behind each choice in [`DECISIONS.md`](DECISIONS.md). Not in v0.1.0: automatic remapping
+of fixed subnets, template-database cloning and snapshots.
 
 ## Development
 

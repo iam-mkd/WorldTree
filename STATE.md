@@ -26,13 +26,17 @@
 - Repo: https://github.com/iam-mkd/WorldTree (public). Every change on a branch + PR; never push to `main`.
 
 ## Next
-- Day 13: await review/merge.
+- Day 13 merged (PR #13). v0.1.0-rc.1 released 2026-12-03 (prerelease): 6 archives + checksums; Windows
+  asset checksum OK, reports `0.1.0-rc.1 (17d7954)`; tap skipped as designed (first tap push = v0.1.0).
 - Release setup done 2026-12-03: tap repo iam-mkd/homebrew-tap (public, README on `main`); secret
   `HOMEBREW_TAP_TOKEN` (fine-grained PAT, contents r/w on the tap only) set on WorldTree.
 - Done 2026-12-03: tag ruleset "release tags" (id 28660924, active): `v*` create/update/delete blocked
   except repo admins (owner).
-- Day 14: README (quickstart, comparison table, security), 2-agent demo script, tag v0.1.0; then check
-  `go install ...@latest` and `brew install iam-mkd/tap/worldtree` on macOS.
+- Day 14 (branch `day-14-readme-demo`): `scripts/demo.sh` (2 copies of spring-notes -> up x2, ps, env,
+  doctor --prove, down; trap cleans up) + README (v0.1.0 install first, "See it work" quickstart, roadmap).
+  Comparison table + security section already existed (kept). Unit tests + lint pass.
+  Left: run demo.sh on real Docker (Docker Desktop engine would not start 2026-12-03), open PR, merge,
+  tag v0.1.0 (needs user OK), then `go install ...@latest` + `brew install iam-mkd/tap/worldtree` on macOS.
 
 ## Open questions
 - Licence decided: Apache-2.0 (2026-11-27). Still open: may AGPL/GPL compose files be committed as testdata?
