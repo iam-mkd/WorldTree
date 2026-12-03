@@ -88,7 +88,8 @@ clone; then add the clone's absolute `bin/` path to `PATH` or call the binary by
 From v0.1.0: `go install github.com/iam-mkd/WorldTree/cmd/worldtree@latest`,
 `brew install iam-mkd/tap/worldtree` (macOS, Linux), or a tar.gz/zip for linux, darwin and
 windows (amd64, arm64) from [Releases](https://github.com/iam-mkd/WorldTree/releases), verified against
-`checksums.txt` (`sha256sum -c checksums.txt --ignore-missing`).
+`checksums.txt`: `grep <archive> checksums.txt | sha256sum -c` on Linux, `| shasum -a 256 -c` on macOS,
+`Get-FileHash <archive>` on Windows (compare with the line in `checksums.txt`).
 
 ## Quickstart
 
