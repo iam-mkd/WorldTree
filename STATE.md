@@ -27,8 +27,8 @@
 
 ## Next
 - Day 13: await review/merge.
-- Tap repo iam-mkd/homebrew-tap created (public, README on `main`). Before tagging v0.1.0 (user): add a fine-grained PAT
-  (contents: write on that repo only) as secret `HOMEBREW_TAP_TOKEN` in iam-mkd/WorldTree.
+- Release setup done 2026-12-03: tap repo iam-mkd/homebrew-tap (public, README on `main`); secret
+  `HOMEBREW_TAP_TOKEN` (fine-grained PAT, contents r/w on the tap only) set on WorldTree.
 - Done 2026-12-03: tag ruleset "release tags" (id 28660924, active): `v*` create/update/delete blocked
   except repo admins (owner).
 - Day 14: README (quickstart, comparison table, security), 2-agent demo script, tag v0.1.0; then check
