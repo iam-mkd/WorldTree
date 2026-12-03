@@ -18,21 +18,22 @@
   on Windows passes: `wt switch -c` x2 → ready worlds, `doctor --prove` ok, `wt remove` tears down) — merged (PR #11).
 - Day 12 (each error/warning carries a fix; `up` shows warnings too; profile-only refusals say so; README
   "What worldtree refuses" + test that every code has a fix and a README row; subnet remap stretch cut) — merged (PR #12).
-- Day 13 (`.goreleaser.yaml`: 6 targets, archives, sha256 checksums, Homebrew cask; `release.yml` on `v*` tags;
-  CI `release-snapshot` job; `version` falls back to Go build info for `go install`) — PR open. Snapshot
-  verified locally on Windows (all 6 archives + cask). Cask never installed (no brew here).
+- Day 13 (goreleaser: 6 targets, checksums, Homebrew cask; `release.yml` on `v*` tags) — merged (PR #13).
 
 ## Workflow
 - Repo: https://github.com/iam-mkd/WorldTree (public). Every change on a branch + PR; never push to `main`.
 
 ## Next
-- Day 13: await review/merge.
-- Release setup done 2026-12-03: tap repo iam-mkd/homebrew-tap (public, README on `main`); secret
-  `HOMEBREW_TAP_TOKEN` (fine-grained PAT, contents r/w on the tap only) set on WorldTree.
-- Done 2026-12-03: tag ruleset "release tags" (id 28660924, active): `v*` create/update/delete blocked
-  except repo admins (owner).
-- Day 14: README (quickstart, comparison table, security), 2-agent demo script, tag v0.1.0; then check
-  `go install ...@latest` and `brew install iam-mkd/tap/worldtree` on macOS.
+- v0.1.0-rc.1 released 2026-12-03 (prerelease): 6 archives + checksums; Windows
+  asset checksum OK, reports `0.1.0-rc.1 (17d7954)`; tap skipped as designed (first tap push = v0.1.0).
+- Release setup 2026-12-03: tap iam-mkd/homebrew-tap; secret `HOMEBREW_TAP_TOKEN` (PAT, tap contents r/w);
+  tag ruleset "release tags" (id 28660924): `v*` create/update/delete owner-only.
+- Day 14 (branch `day-14-readme-demo`): `scripts/demo.sh` (2 copies of spring-notes -> up x2, ps, env,
+  doctor --prove, down; trap cleans up) + README (v0.1.0 install first, "See it work" quickstart, roadmap).
+  README restyled (centred header, badges, Features, `docs/demo.gif` from a recorded real run: rendered with
+  Pillow from timestamped output, no screen recorder installed). Unit tests + lint pass.
+  demo.sh passed on Windows + Docker 29.9.2 (doctor --prove ok, zero labelled leftovers). Left: merge PR,
+  tag v0.1.0 (needs user OK), then `go install ...@latest` + `brew install iam-mkd/tap/worldtree` on macOS.
 
 ## Open questions
 - Licence decided: Apache-2.0 (2026-11-27). Still open: may AGPL/GPL compose files be committed as testdata?
