@@ -7,6 +7,10 @@
 set -euo pipefail
 
 wt=${WORLDTREE:-worldtree}
+case $wt in
+/* | [A-Za-z]:*) ;;      # absolute (incl. Windows drive paths)
+*/*) wt="$PWD/$wt" ;;    # relative path: the script cds later
+esac
 repo=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d "${TMPDIR:-/tmp}/worldtree-demo.XXXXXX")
 
