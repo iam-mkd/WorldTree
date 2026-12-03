@@ -10,30 +10,29 @@
   (not golangci-lint: prebuilt binaries lag new Go versions).
 
 ## Progress (PLAN.md)
-- Day 1 (scaffold, cobra, `worldtree version`, Makefile, CI on 3 OSes, testdata) — merged (PR #1).
-- Day 2 (`internal/compose`: plan + render + goldens + real-compose acceptance; `render`) — merged (PR #2).
-- Day 3 (registry JSON + flock + atomic write; ports 4-address probe + hashed allocator) — merged (PR #3).
-- Day 4 (`up`; per-world lock; compose-go .env parsing; files resolved once; README; Apache-2.0) — merged (PR #4).
-- Day 5 (`down` + `ps`; cleanup-container safety) — merged (PR #5).
-- Day 6 (`.worldtree/env` + `worldtree env`; collision-free port keys; robust dotenv quoting) — merged (PR #6).
-- Day 7 (real-Docker integration tests + ubuntu CI job; Linux fallback proven in CI) — merged (PR #7).
-- Day 8 (reconcile: crash hook after each `up` step, re-run converges with same ports; stolen leased port is
-  re-leased; integration: killed mid-`compose up` re-run is 3/3 ready, stolen app port moves) — merged (PR #8).
-- Day 9 (`gc`: registry x labels x filesystem; `ReadyAt`; `dev.worldtree.home` label; compose tied to the
-  worldtree process; kill -9 and rm -rf integration tests) — merged (PR #9, 2026-12-01).
+- Days 1–9 merged (PRs #1–#9): scaffold+CI; compose plan/render; registry+ports; `up`; `down`/`ps`;
+  `.worldtree/env`; real-Docker integration + ubuntu CI; reconcile after crash; `gc` (kill -9, rm -rf).
 - Day 10 (`doctor [--prove] [--json]`: ports, volumes/binds, Postgres sentinel via pgx, Redis via own RESP
   client; `compose.Plan.Shared`) — merged (PR #10, 2026-12-01). Left open: sslmode thread (no TLS in image).
 - Day 11 (`worldtree init`: worktrunk `pre-start`/`pre-remove` in `.config/wt.toml`; e2e with worktrunk v0.83.0
   on Windows passes: `wt switch -c` x2 → ready worlds, `doctor --prove` ok, `wt remove` tears down) — merged (PR #11).
 - Day 12 (each error/warning carries a fix; `up` shows warnings too; profile-only refusals say so; README
-  "What worldtree refuses" + test that every code has a fix and a README row; subnet remap stretch cut) — PR open.
+  "What worldtree refuses" + test that every code has a fix and a README row; subnet remap stretch cut) — merged (PR #12).
+- Day 13 (`.goreleaser.yaml`: 6 targets, archives, sha256 checksums, Homebrew cask; `release.yml` on `v*` tags;
+  CI `release-snapshot` job; `version` falls back to Go build info for `go install`) — PR open. Snapshot
+  verified locally on Windows (all 6 archives + cask). Cask never installed (no brew here).
 
 ## Workflow
 - Repo: https://github.com/iam-mkd/WorldTree (public). Every change on a branch + PR; never push to `main`.
 
 ## Next
-- Day 12: await review/merge.
-- Day 13: release (goreleaser, Homebrew tap, checksums, Windows artifact).
+- Day 13: await review/merge.
+- Release setup done 2026-12-03: tap repo iam-mkd/homebrew-tap (public, README on `main`); secret
+  `HOMEBREW_TAP_TOKEN` (fine-grained PAT, contents r/w on the tap only) set on WorldTree.
+- Done 2026-12-03: tag ruleset "release tags" (id 28660924, active): `v*` create/update/delete blocked
+  except repo admins (owner).
+- Day 14: README (quickstart, comparison table, security), 2-agent demo script, tag v0.1.0; then check
+  `go install ...@latest` and `brew install iam-mkd/tap/worldtree` on macOS.
 
 ## Open questions
 - Licence decided: Apache-2.0 (2026-11-27). Still open: may AGPL/GPL compose files be committed as testdata?

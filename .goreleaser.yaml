@@ -1,0 +1,57 @@
+# GoReleaser v2. Snapshot check: go run github.com/goreleaser/goreleaser/v2@v2.20.3 release --snapshot --clean
+version: 2
+
+project_name: worldtree
+
+before:
+  hooks:
+    - go mod tidy -diff
+
+builds:
+  - id: worldtree
+    main: ./cmd/worldtree
+    binary: worldtree
+    env: [CGO_ENABLED=0]
+    flags: [-trimpath]
+    ldflags:
+      - -s -w -X github.com/iam-mkd/WorldTree/internal/cli.version={{.Version}} -X github.com/iam-mkd/WorldTree/internal/cli.commit={{.ShortCommit}}
+    goos: [linux, darwin, windows]
+    goarch: [amd64, arm64]
+
+archives:
+  - formats: [tar.gz]
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+    files: [LICENSE, README.md]
+
+checksum:
+  name_template: checksums.txt
+  algorithm: sha256
+
+changelog:
+  sort: asc
+
+release:
+  github:
+    owner: iam-mkd
+    name: WorldTree
+  prerelease: auto
+
+# Needs repo iam-mkd/homebrew-tap and a HOMEBREW_TAP_TOKEN secret that can push to it.
+homebrew_casks:
+  - name: worldtree
+    repository:
+      owner: iam-mkd
+      name: homebrew-tap
+      token: "{{ .Env.HOMEBREW_TAP_TOKEN }}"
+    homepage: https://github.com/iam-mkd/WorldTree
+    description: Isolated local runtime worlds (compose, ports, Postgres, Redis) per git worktree
+    license: Apache-2.0
+    skip_upload: auto
+    # The binary is not notarized; without this Gatekeeper refuses to run it. The cask also
+    # installs on Linux, which has no xattr, hence the guard.
+    hooks:
+      post:
+        install_steps: |
+          run "/bin/sh", args: ["-c", "[ ! -x /usr/bin/xattr ] || /usr/bin/xattr -dr com.apple.quarantine \"$0\"", "{{ .StagedPath }}/worldtree"]

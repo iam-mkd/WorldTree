@@ -1,0 +1,33 @@
+name: release
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+# One release at a time: it writes to this repo and to the Homebrew tap. queue: max keeps every
+# pending tag (the default keeps only the newest, cancelling the others).
+concurrency:
+  group: release
+  cancel-in-progress: false
+  queue: max
+
+jobs:
+  goreleaser:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with: { fetch-depth: 0 }
+      - uses: actions/setup-go@v6
+        with: { go-version-file: go.mod }
+      # main only takes reviewed PRs; refuse a tag on any commit that is not on it.
+      - name: tagged commit is on main
+        run: |
+          git fetch --no-tags origin main
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "::error::$GITHUB_REF_NAME is not on main; tag a commit on main"; exit 1; }
+      - run: go test ./...
+      - run: go run github.com/goreleaser/goreleaser/v2@v2.20.3 release --clean
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}

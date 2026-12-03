@@ -4,6 +4,7 @@ package cli
 import (
 	"fmt"
 	"runtime"
+	"runtime/debug"
 
 	"github.com/spf13/cobra"
 )
@@ -32,7 +33,28 @@ func newVersionCmd() *cobra.Command {
 		Short: "Print the worldtree version",
 		Args:  cobra.NoArgs,
 		Run: func(cmd *cobra.Command, _ []string) {
-			fmt.Fprintf(cmd.OutOrStdout(), "worldtree %s (%s) %s/%s\n", version, commit, runtime.GOOS, runtime.GOARCH)
+			v, c := buildVersion(version, commit)
+			fmt.Fprintf(cmd.OutOrStdout(), "worldtree %s (%s) %s/%s\n", v, c, runtime.GOOS, runtime.GOARCH)
 		},
 	}
+}
+
+// buildVersion falls back to the module version and VCS revision Go embeds itself, so a
+// `go install ...@v0.1.0` binary (no ldflags) still reports v0.1.0.
+func buildVersion(v, c string) (string, string) {
+	info, ok := debug.ReadBuildInfo()
+	if !ok {
+		return v, c
+	}
+	if v == "dev" && info.Main.Version != "" && info.Main.Version != "(devel)" {
+		v = info.Main.Version
+	}
+	if c == "none" {
+		for _, s := range info.Settings {
+			if s.Key == "vcs.revision" && len(s.Value) >= 7 {
+				c = s.Value[:7]
+			}
+		}
+	}
+	return v, c
 }
