@@ -68,10 +68,14 @@ Or download a tar.gz/zip for linux, darwin or windows (amd64, arm64) from
 [Releases](https://github.com/iam-mkd/WorldTree/releases), verify it against `checksums.txt`
 (`grep <archive> checksums.txt | sha256sum -c` on Linux, `| shasum -a 256 -c` on macOS,
 `Get-FileHash <archive>` on Windows and compare with the line in `checksums.txt`), and put `worldtree`
-on your `PATH`.
+on your `PATH`. The macOS binary is not notarized: if you downloaded the archive with a browser, Gatekeeper
+blocks it until you clear the quarantine flag (after checking the checksum):
+`xattr -d com.apple.quarantine ./worldtree`. The Homebrew cask does this for you.
 
-Check it: `worldtree version`. To build from a clone instead: `go install ./cmd/worldtree` or `make build`
-(writes `bin/worldtree`).
+To build from a clone instead: `go install ./cmd/worldtree` (lands in `$(go env GOPATH)/bin`, as above), or
+`make build`, which writes `bin/worldtree`; then add the clone's absolute `bin/` path to `PATH`.
+
+Check it: `worldtree version`.
 
 ## Quickstart
 
