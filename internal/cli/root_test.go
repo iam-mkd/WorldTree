@@ -24,6 +24,12 @@ func TestVersionCommand(t *testing.T) {
 	}
 }
 
+func TestBuildVersionKeepsLdflagsValues(t *testing.T) {
+	if v, c := buildVersion("1.2.3", "abc1234"); v != "1.2.3" || c != "abc1234" {
+		t.Fatalf("got %s (%s), want 1.2.3 (abc1234)", v, c)
+	}
+}
+
 func TestVersionRejectsArgs(t *testing.T) {
 	cmd := NewRootCmd()
 	cmd.SetOut(&bytes.Buffer{})

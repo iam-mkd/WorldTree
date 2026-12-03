@@ -29,6 +29,17 @@ jobs:
         shell: bash
         run: go run ./cmd/worldtree version
 
+  # Every release target (linux/darwin/windows x amd64/arm64), archives and checksums build.
+  release-snapshot:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with: { fetch-depth: 0 }
+      - uses: actions/setup-go@v6
+        with: { go-version-file: go.mod }
+      - run: go run github.com/goreleaser/goreleaser/v2@v2.20.3 check
+      - run: go run github.com/goreleaser/goreleaser/v2@v2.20.3 release --snapshot --clean
+
   # Real Docker on Linux as a non-root user: two isolated worlds of the Spring sample, and
   # down's cleanup-container fallback for container-owned bind data.
   integration:

@@ -180,3 +180,13 @@
   endings and everything else are kept. A hook already defined with another command (string, table or
   pipeline) is an error with a pipeline example, not a merge: ordering someone's hooks is their call.
   Re-running is a no-op.
+
+## 2026-12-03 — Release (Day 13)
+- GoReleaser v2.20.3, run with `go run` (pinned, nothing installed); `release --snapshot` runs in CI on every
+  PR, the real release on a `v*` tag. Targets: linux/darwin/windows x amd64/arm64, tar.gz (zip on Windows),
+  `checksums.txt` (sha256). Same ldflags as the Makefile.
+- Homebrew via `homebrew_casks` (GoReleaser deprecated `brews` for prebuilt binaries) in `iam-mkd/homebrew-tap`;
+  `brew install iam-mkd/tap/worldtree`. Binary is not notarized, so a postflight step strips quarantine; it
+  is guarded because the cask also installs on Linux, which has no xattr. Prereleases skip the tap.
+- `go install` binaries get no ldflags: `version` falls back to the module version and VCS revision Go embeds.
+  `go install ...@latest` fails through the module proxy until the first tag exists.

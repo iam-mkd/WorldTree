@@ -73,7 +73,7 @@ the author develops on it with Docker Desktop).
 
 ## Install
 
-No releases yet. Build from source:
+No releases yet. Build from a clone (Go 1.27.4 or newer):
 
 ```sh
 git clone https://github.com/iam-mkd/WorldTree.git
@@ -85,7 +85,10 @@ go install ./cmd/worldtree    # -> $(go env GOPATH)/bin/worldtree
 your `PATH` so `worldtree` runs from any worktree. Alternatively, `make build` writes `bin/worldtree` in the
 clone; then add the clone's absolute `bin/` path to `PATH` or call the binary by its full path.
 
-Homebrew tap and release binaries are planned for v0.1.0.
+From v0.1.0: `go install github.com/iam-mkd/WorldTree/cmd/worldtree@latest`,
+`brew install iam-mkd/tap/worldtree` (macOS, Linux), or a tar.gz/zip for linux, darwin and
+windows (amd64, arm64) from [Releases](https://github.com/iam-mkd/WorldTree/releases), verified against
+`checksums.txt` (`sha256sum -c checksums.txt --ignore-missing`).
 
 ## Quickstart
 
