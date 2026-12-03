@@ -193,4 +193,4 @@
 - The release job refuses a tag whose commit is not on `main` (reviewed PRs only) and runs one at a time
   (`concurrency: release`, `queue: max` so no pending tag is dropped), since it writes to this repo and the tap. That check lives in the tagged revision,
   so it only helps when the tagger is trusted: a tag ruleset limiting `v*` creation to the owner is required
-  before the first release (repo setting, done by the owner).
+  before the first release (ruleset "release tags", active since 2026-12-03; admins bypass).

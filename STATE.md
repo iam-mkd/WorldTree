@@ -29,7 +29,8 @@
 - Day 13: await review/merge.
 - Before tagging v0.1.0 (user): create public repo `iam-mkd/homebrew-tap`; add a fine-grained PAT
   (contents: write on that repo only) as secret `HOMEBREW_TAP_TOKEN` in iam-mkd/WorldTree.
-  Add a tag ruleset on iam-mkd/WorldTree: only the owner may create/update/delete `v*` tags.
+- Done 2026-12-03: tag ruleset "release tags" (id 28660924, active): `v*` create/update/delete blocked
+  except repo admins (owner).
 - Day 14: README (quickstart, comparison table, security), 2-agent demo script, tag v0.1.0; then check
   `go install ...@latest` and `brew install iam-mkd/tap/worldtree` on macOS.
 
