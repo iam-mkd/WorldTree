@@ -32,7 +32,7 @@
 - Day 14 (branch `day-14-readme-demo`): `scripts/demo.sh` (2 copies of spring-notes -> up x2, ps, env,
   doctor --prove, down; trap cleans up) + README (v0.1.0 install first, "See it work" quickstart, roadmap).
   Comparison table + security section already existed (kept). Unit tests + lint pass.
-  Left: run demo.sh on real Docker (Docker Desktop engine would not start 2026-12-03), open PR, merge,
+  demo.sh passed on Windows + Docker 29.9.2 (doctor --prove ok, zero labelled leftovers). Left: merge PR,
   tag v0.1.0 (needs user OK), then `go install ...@latest` + `brew install iam-mkd/tap/worldtree` on macOS.
 
 ## Open questions
