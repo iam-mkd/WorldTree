@@ -24,16 +24,15 @@
 - Repo: https://github.com/iam-mkd/WorldTree (public). Every change on a branch + PR; never push to `main`.
 
 ## Next
-- v0.1.0-rc.1 released 2026-12-03 (prerelease): 6 archives + checksums; Windows
-  asset checksum OK, reports `0.1.0-rc.1 (17d7954)`; tap skipped as designed (first tap push = v0.1.0).
 - Release setup 2026-12-03: tap iam-mkd/homebrew-tap; secret `HOMEBREW_TAP_TOKEN` (PAT, tap contents r/w);
-  tag ruleset "release tags" (id 28660924): `v*` create/update/delete owner-only.
-- Day 14 (branch `day-14-readme-demo`): `scripts/demo.sh` (2 copies of spring-notes -> up x2, ps, env,
-  doctor --prove, down; trap cleans up) + README (v0.1.0 install first, "See it work" quickstart, roadmap).
-  README restyled (centred header, badges, Features, `docs/demo.gif` from a recorded real run: rendered with
-  Pillow from timestamped output, no screen recorder installed). Unit tests + lint pass.
-  demo.sh passed on Windows + Docker 29.9.2 (doctor --prove ok, zero labelled leftovers). Left: merge PR,
-  tag v0.1.0 (needs user OK), then `go install ...@latest` + `brew install iam-mkd/tap/worldtree` on macOS.
+  tag ruleset "release tags" (id 28660924): `v*` create/update/delete owner-only (owner push prints a
+  "Cannot create ref" bypass notice but succeeds).
+- Day 14 — merged (PR #14): `scripts/demo.sh` (2 worlds of spring-notes, doctor --prove, down), README
+  restyled (header, badges, Features, `docs/demo.gif` rendered with Pillow from a recorded real run).
+- v0.1.0 released 2026-12-03 (tag on e6cee14, user-approved): 6 archives + checksums; first cask pushed to
+  the tap (hashes match checksums.txt). Verified on Windows: zip checksum OK, `0.1.0 (e6cee14)`;
+  `go install ...@latest` -> v0.1.0 (first ~10 min the proxy still served rc.1).
+- Left: `brew install iam-mkd/tap/worldtree` + demo on macOS (no Mac here). MVP plan (PLAN.md) complete.
 
 ## Open questions
 - Licence decided: Apache-2.0 (2026-11-27). Still open: may AGPL/GPL compose files be committed as testdata?
